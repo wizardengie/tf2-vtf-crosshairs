@@ -124,6 +124,12 @@ release when you push a `v*` tag.
 To add a crosshair to the bundle, drop the `.vtf` into `assets/crosshairs`, add a line to
 `assets/crosshairs.tsv` and rebuild; everything in `assets` is embedded into the exe.
 
+## Made with AI
+
+This app was written with the help of [Claude Code](https://claude.com/claude-code), Anthropic's AI
+coding assistant. I directed the design and tested the releases in TF2 myself. The commits Claude
+helped with are marked `Co-Authored-By: Claude` in the history.
+
 ## Credits
 
 - [cfg.tf](https://cfg.tf) by mkrl (MIT) for the original tool, the crosshair packs it collects and the preview image.
