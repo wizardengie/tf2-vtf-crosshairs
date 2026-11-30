@@ -65,31 +65,37 @@ namespace TF2Crosshairs
         }
 
         /// <summary>
-        /// Accepts the "tf\custom" folder (where the package is installed), the "tf" folder above it, or the
-        /// "Team Fortress 2" folder above that. Returns the "tf" folder.
+        /// Accepts the "Team Fortress 2" folder, its "tf" folder, or any folder inside "tf" (such as
+        /// "tf\custom" or a mod folder in it). Returns the "tf" folder.
         /// </summary>
+        /// <remarks>
+        /// The folder picker returns the subfolder that is highlighted when "Select Folder" is clicked, not the
+        /// folder being shown, so someone looking inside tf\custom easily ends up with tf\custom\some_hud.
+        /// Walking up to the tf folder accepts that instead of rejecting it.
+        /// </remarks>
         public static string? NormalizeTfFolder(string? path)
         {
             if (string.IsNullOrWhiteSpace(path)) return null;
-            string p = path.Trim().TrimEnd('\\', '/');
-            if (IsTfFolder(p)) return Path.GetFullPath(p);
+            string? p;
+            try { p = Path.GetFullPath(path.Trim()); } catch { return null; }
             string child = Path.Combine(p, "tf");
             if (IsTfFolder(child)) return Path.GetFullPath(child);
-            if (string.Equals(Path.GetFileName(p), "custom", StringComparison.OrdinalIgnoreCase))
-            {
-                string? parent = Path.GetDirectoryName(p);
-                if (IsTfFolder(parent)) return Path.GetFullPath(parent);
-            }
+            for (; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+                if (IsTfFolder(p)) return Path.GetFullPath(p).TrimEnd('\\', '/');
             return null;
         }
 
+        /// <summary>
+        /// A folder named "tf" with gameinfo.txt, or tf2_misc_dir.vpk when gameinfo.txt is missing
+        /// (a half-verified install or a cleanup tool can remove it).
+        /// </summary>
         public static bool IsTfFolder([NotNullWhen(true)] string? path)
         {
             if (string.IsNullOrEmpty(path)) return false;
             try
             {
-                return File.Exists(Path.Combine(path, "gameinfo.txt")) &&
-                       string.Equals(Path.GetFileName(path.TrimEnd('\\', '/')), "tf", StringComparison.OrdinalIgnoreCase);
+                return string.Equals(Path.GetFileName(path.TrimEnd('\\', '/')), "tf", StringComparison.OrdinalIgnoreCase) &&
+                       (File.Exists(Path.Combine(path, "gameinfo.txt")) || File.Exists(Path.Combine(path, "tf2_misc_dir.vpk")));
             }
             catch
             {

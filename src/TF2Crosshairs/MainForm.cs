@@ -861,7 +861,8 @@ namespace TF2Crosshairs
             var tf = Tf2Locator.NormalizeTfFolder(dlg.SelectedPath);
             if (tf == null)
             {
-                Notify("That does not look like a TF2 folder. Pick the tf\\custom folder of your TF2 install, for example:\n" +
+                Notify("This folder is not inside a TF2 install:\n" + dlg.SelectedPath +
+                    "\n\nPick the tf\\custom folder of your TF2 install, for example:\n" +
                     "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Team Fortress 2\\tf\\custom", MessageBoxIcon.Warning);
                 return;
             }
