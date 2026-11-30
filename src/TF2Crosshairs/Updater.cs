@@ -27,14 +27,17 @@ namespace TF2Crosshairs
     /// </summary>
     /// <remarks>
     /// Windows will not let a running exe be overwritten, but it does let it be renamed. So the swap renames the
-    /// running exe to .old, moves the download into its place, starts it with --updated &lt;pid&gt;, and exits; the
-    /// new copy waits for the old process to end and deletes the .old file.
+    /// running exe to .old, moves the download into its place and starts it with --updated &lt;pid&gt;. The new copy
+    /// signals once its window is up (<see cref="ConfirmStarted"/>); if it exits or stays silent instead, the old
+    /// copy undoes the swap. Only a new copy that started deletes the .old file.
     /// </remarks>
     static class Updater
     {
         const string Repo = "wizardengie/tf2-vtf-crosshairs";
         public const string ReleasesPage = "https://github.com/" + Repo + "/releases/latest";
         const string LatestApi = "https://api.github.com/repos/" + Repo + "/releases/latest";
+        static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
+        static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
 
         /// <summary>The release download that matches this build: the self-contained or the slim exe.</summary>
 #if SELF_CONTAINED
@@ -62,21 +65,19 @@ namespace TF2Crosshairs
             string.IsNullOrEmpty(typeof(Updater).Assembly.Location) ? Environment.ProcessPath : null;
 #pragma warning restore IL3000
 
-        public static bool CanUpdate => ExePath != null;
-
-        /// <summary>The newer release, or null when this is the latest, the check failed, or this build cannot update.</summary>
+        /// <summary>The newer release, or null when this is the latest, the check failed, or this build cannot update. Never throws.</summary>
         public static async Task<UpdateInfo?> CheckAsync()
         {
-            if (!CanUpdate) return null;
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                if (ExePath == null) return null;
+                using var cts = new CancellationTokenSource(ResponseTimeout);
                 using var request = new HttpRequestMessage(HttpMethod.Get, LatestApi);
                 request.Headers.Accept.ParseAdd("application/vnd.github+json");
                 using var response = await Http.SendAsync(request, cts.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) return null;
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
-                return ParseRelease(doc.RootElement);
+                return ParseRelease(doc.RootElement, CurrentVersion, AssetName);
             }
             catch
             {
@@ -84,17 +85,21 @@ namespace TF2Crosshairs
             }
         }
 
-        static UpdateInfo? ParseRelease(JsonElement release)
+        /// <summary>
+        /// Reads a GitHub "latest release" response: the release and its <paramref name="assetName"/> download when the
+        /// tag is newer than <paramref name="current"/> and GitHub lists a SHA-256 for the download, otherwise null.
+        /// </summary>
+        internal static UpdateInfo? ParseRelease(JsonElement release, Version current, string assetName)
         {
             string tag = release.GetProperty("tag_name").GetString() ?? "";
             if (!Version.TryParse(tag.TrimStart('v', 'V'), out var version)) return null;
             version = Normalize(version);
-            if (version <= CurrentVersion) return null;
+            if (version <= current) return null;
 
             foreach (var asset in release.GetProperty("assets").EnumerateArray())
             {
-                if (!string.Equals(asset.GetProperty("name").GetString(), AssetName, StringComparison.OrdinalIgnoreCase)) continue;
-                // Without GitHub's checksum the download cannot be checked, so leave it to the releases page.
+                if (!string.Equals(asset.GetProperty("name").GetString(), assetName, StringComparison.OrdinalIgnoreCase)) continue;
+                // Without GitHub's checksum the download cannot be checked, so it is not offered.
                 string digest = asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
                 if (!digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) return null;
                 return new UpdateInfo
@@ -112,7 +117,8 @@ namespace TF2Crosshairs
 
         /// <summary>
         /// Downloads the update to "&lt;exe&gt;.new" and checks its size and SHA-256. Reports progress from 0 to 1.
-        /// Throws <see cref="UnauthorizedAccessException"/> when the exe's folder is not writable.
+        /// Throws <see cref="UnauthorizedAccessException"/> when the exe's folder is not writable and
+        /// <see cref="TimeoutException"/> when GitHub stops answering.
         /// </summary>
         public static async Task<string> DownloadAsync(UpdateInfo update, IProgress<double> progress, CancellationToken cancel)
         {
@@ -120,7 +126,7 @@ namespace TF2Crosshairs
             string target = exe + ".new";
             try
             {
-                using var response = await Http.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
+                using var response = await WithTimeout(t => Http.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, t), cancel).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 await using (var source = await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false))
@@ -129,7 +135,7 @@ namespace TF2Crosshairs
                     var buffer = new byte[1 << 16];
                     long done = 0;
                     int read;
-                    while ((read = await ReadWithIdleTimeout(source, buffer, cancel).ConfigureAwait(false)) > 0)
+                    while ((read = await WithTimeout(t => source.ReadAsync(buffer, t).AsTask(), cancel).ConfigureAwait(false)) > 0)
                     {
                         await file.WriteAsync(buffer.AsMemory(0, read), cancel).ConfigureAwait(false);
                         hash.AppendData(buffer, 0, read);
@@ -150,23 +156,26 @@ namespace TF2Crosshairs
             }
         }
 
-        /// <summary>One read from the network, given up when no data arrives for 30 seconds.</summary>
-        static async Task<int> ReadWithIdleTimeout(Stream source, byte[] buffer, CancellationToken cancel)
+        /// <summary>Runs one network step, giving up with a <see cref="TimeoutException"/> when GitHub sends nothing for 30 seconds.</summary>
+        static async Task<T> WithTimeout<T>(Func<CancellationToken, Task<T>> step, CancellationToken cancel)
         {
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            idle.CancelAfter(TimeSpan.FromSeconds(30));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            deadline.CancelAfter(ResponseTimeout);
             try
             {
-                return await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                return await step(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
             {
-                throw new TimeoutException("The download stalled.");
+                throw new TimeoutException("GitHub stopped answering.");
             }
         }
 
-        /// <summary>Puts the downloaded exe in place of the running one and starts it. The caller then closes the app.</summary>
-        public static void InstallAndRestart(string downloaded)
+        /// <summary>
+        /// Puts the downloaded exe in place of the running one, starts it and waits until its window is up. If it
+        /// exits or does not confirm in time, the swap is undone and this throws; the running version stays.
+        /// </summary>
+        public static async Task SwapAndStartAsync(string downloaded)
         {
             string exe = ExePath ?? throw new InvalidOperationException("This build cannot update itself.");
             string old = exe + ".old";
@@ -181,41 +190,86 @@ namespace TF2Crosshairs
                 File.Move(old, exe); // put the running version back
                 throw;
             }
+
+            bool started;
             try
             {
-                Process.Start(new ProcessStartInfo(exe, ["--updated", Environment.ProcessId.ToString()]) { UseShellExecute = false });
+                var start = new ProcessStartInfo(exe, ["--updated", Environment.ProcessId.ToString()]) { UseShellExecute = false };
+                started = await StartAndWaitUntilReady(start, ReadyEventName(Environment.ProcessId), StartTimeout).ConfigureAwait(false);
             }
             catch
             {
-                // The new exe is in place but would not start; go back so the user is not left with neither.
-                File.Move(exe, downloaded, overwrite: true);
-                File.Move(old, exe);
-                throw;
+                started = false;
             }
+            if (started) return;
+
+            File.Move(exe, downloaded, overwrite: true); // a running image can still be renamed
+            File.Move(old, exe);
+            TryDelete(downloaded);
+            throw new InvalidOperationException("The new version did not start, so the update was undone.");
         }
 
         /// <summary>
-        /// Run at startup with the arguments after "--updated": waits for the old copy to exit and deletes its
-        /// .old file. Also removes a .old or .new left behind by an update that was interrupted.
+        /// Starts a process and waits for it to set the named event. False, with the process ended, when it exits
+        /// first or the timeout passes.
         /// </summary>
-        public static void CleanUp(string? oldPid)
+        internal static async Task<bool> StartAndWaitUntilReady(ProcessStartInfo start, string readyEventName, TimeSpan timeout)
         {
-            string? exe = ExePath;
-            if (exe == null) return;
-            if (int.TryParse(oldPid, out int pid))
+            using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyEventName);
+            var signalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var wait = ThreadPool.RegisterWaitForSingleObject(ready, (_, timedOut) => signalled.TrySetResult(!timedOut), null, timeout, executeOnlyOnce: true);
+            try
             {
+                using var child = Process.Start(start) ?? throw new InvalidOperationException("The new version did not start.");
+                var first = await Task.WhenAny(signalled.Task, child.WaitForExitAsync()).ConfigureAwait(false);
+                if (first == signalled.Task && signalled.Task.Result) return true;
                 try
                 {
-                    using var previous = Process.GetProcessById(pid);
-                    previous.WaitForExit(10_000); // it is saving the profile on its way out
+                    if (!child.HasExited) child.Kill();
+                    child.WaitForExit(5_000);
                 }
                 catch
                 {
                     // already gone
                 }
+                return false;
             }
-            TryDelete(exe + ".old");
-            TryDelete(exe + ".new");
+            finally
+            {
+                wait.Unregister(null);
+            }
+        }
+
+        static string ReadyEventName(int oldPid) => "TF2Crosshairs.UpdateStarted." + oldPid;
+
+        /// <summary>
+        /// Called once the window is up. Tells the copy that started this one (if any) that the update worked, then,
+        /// once that copy has exited, deletes the .old and .new files an update leaves behind.
+        /// </summary>
+        public static void ConfirmStarted(int? oldPid)
+        {
+            if (ExePath is not { } exe) return;
+            if (oldPid is int pid && EventWaitHandle.TryOpenExisting(ReadyEventName(pid), out var ready))
+            {
+                using (ready) ready.Set();
+            }
+            _ = Task.Run(() =>
+            {
+                if (oldPid is int id)
+                {
+                    try
+                    {
+                        using var previous = Process.GetProcessById(id);
+                        previous.WaitForExit(30_000);
+                    }
+                    catch
+                    {
+                        // already gone
+                    }
+                }
+                TryDelete(exe + ".old");
+                TryDelete(exe + ".new");
+            });
         }
 
         public static void OpenReleasesPage(string url)

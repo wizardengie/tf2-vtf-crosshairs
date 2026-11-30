@@ -29,6 +29,7 @@ namespace TF2Crosshairs
         readonly ToolTip tip = new();
         GalleryItem? selected, hover;
 
+        /// <summary>Raised when the user clicks a different item, not when code calls <see cref="Select"/>.</summary>
         public event EventHandler? SelectionChanged;
 
         public Gallery()
@@ -57,7 +58,7 @@ namespace TF2Crosshairs
             Invalidate();
         }
 
-        /// <summary>Selects the item with that name (null clears) and raises SelectionChanged if it changed.</summary>
+        /// <summary>Selects the item with that name (null clears). Does not raise SelectionChanged.</summary>
         public void Select(string? name)
         {
             var it = name == null ? null : items.FirstOrDefault(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -65,7 +66,6 @@ namespace TF2Crosshairs
             selected = it;
             if (it != null) EnsureVisible(it);
             Invalidate();
-            SelectionChanged?.Invoke(this, EventArgs.Empty);
         }
 
         void EnsureVisible(GalleryItem it)
@@ -139,8 +139,9 @@ namespace TF2Crosshairs
             base.OnMouseDown(e);
             Focus();
             if (e.Button != MouseButtons.Left) return;
-            var h = HitTest(e.Location);
-            if (h != null) Select(h.Name);
+            if (HitTest(e.Location) is not { } h || ReferenceEquals(h, selected)) return;
+            Select(h.Name);
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
         }
 
         protected override void OnPaint(PaintEventArgs e)

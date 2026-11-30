@@ -28,7 +28,8 @@ Your setup is saved to `%APPDATA%\TF2Crosshairs`, so it is still there next time
 **Updates.** Versions after 1.3.1 check this repository's releases when they start (1.3.1 and
 earlier need to be replaced by hand once). When a
 newer version is out, a bar at the top offers to update: it downloads the new exe, checks it against
-the SHA-256 GitHub lists for it, swaps it in and restarts. Nothing changes unless you click
+the SHA-256 GitHub lists for it, swaps it in and restarts; if the new version does not start, it
+switches back to the one you had. Nothing changes unless you click
 **Update**, and **Skip this version** hides the bar until the next release. If the app sits in a
 folder it cannot write to (such as Program Files), it opens the download page instead.
 
@@ -126,7 +127,7 @@ never reaches people who already have it. Keep the two download names (`TF2Cross
 
 | Path | What it is |
 | --- | --- |
-| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Loadout.cs` holds the weapon catalogue and the rules for assignments, `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `Updater.cs` the update check and self-replace. |
+| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Loadout.cs` holds the weapon catalogue and the rules for assignments, `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `CrosshairLibrary.cs` the bundled and imported crosshairs, `Updater.cs` the update check and self-replace, `UpdateBar.cs` the bar that offers an update. |
 | `tests/TF2Crosshairs.Tests/` | xUnit tests for the loadout rules; run them with `dotnet test tests/TF2Crosshairs.Tests`. |
 | `GLOSSARY.md` | The names the code uses for weapons, assignments, the loadout, packages and the profile. |
 | `assets/crosshairs/*.vtf` | The 110 crosshair textures: outlined copies of the game's default per-weapon crosshairs and of `crosshair1` to `crosshair7`, plus Leth's pack, Tob's black brackets, xhairshadow, CPMA and Quake Live from the cfg.tf repository. |

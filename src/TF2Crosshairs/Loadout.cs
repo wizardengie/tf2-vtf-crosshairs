@@ -16,6 +16,8 @@ namespace TF2Crosshairs
         /// <summary>Comma-separated names; a bracketed note may follow a name, e.g. "Scattergun, Back Scatter (+ reskins)".</summary>
         public string Names = "";
         public bool Explosive;
+        /// <summary>The outlined copy of the crosshair this weapon draws by default, or null when it draws none (PDAs, sapper, lunchboxes).</summary>
+        public (string Crosshair, int Size)? StockOutline;
 
         /// <summary>The names split at commas outside brackets, so "(+ festive, botkiller)" stays in one piece.</summary>
         string[] NameList => TopLevelComma.Split(Names);
@@ -28,13 +30,25 @@ namespace TF2Crosshairs
 
         public IEnumerable<string> OtherNames => NameList.Skip(1);
 
-        /// <summary>The weapons in the bundled catalogue whose script is bundled too.</summary>
-        public static List<WeaponInfo> LoadBundled() =>
-        [
-            .. Assets.TsvRows(Assets.Text("weapons.tsv"))
-                .Where(p => p.Length >= 3 && Assets.HasScript(p[1]))
-                .Select(p => new WeaponInfo { Group = p[0], Script = p[1], Names = p[2], Explosive = Packager.IsExplosive(Assets.Script(p[1])) }),
-        ];
+        /// <summary>The weapons in the bundled catalogue whose script is bundled too, with what their scripts say about them.</summary>
+        public static List<WeaponInfo> LoadBundled()
+        {
+            var list = new List<WeaponInfo>();
+            foreach (var p in Assets.TsvRows(Assets.Text("weapons.tsv")))
+            {
+                if (p.Length < 3 || !Assets.HasScript(p[1])) continue;
+                string script = Assets.Script(p[1]);
+                list.Add(new WeaponInfo
+                {
+                    Group = p[0],
+                    Script = p[1],
+                    Names = p[2],
+                    Explosive = Packager.IsExplosive(script),
+                    StockOutline = StockOutlinePreset.TryGet(script, out var crosshair, out int size) ? (crosshair, size) : null,
+                });
+            }
+            return list;
+        }
     }
 
     /// <summary>
@@ -43,63 +57,56 @@ namespace TF2Crosshairs
     /// and a crosshair that exists, and only explosive weapons carry an explosion effect.
     /// </summary>
     /// <remarks>
-    /// Crosshairs are only ever added during a session, never removed, so checking a crosshair when it is
-    /// assigned or restored is enough.
+    /// Crosshairs are only ever added during a session, never removed (see <see cref="CrosshairLibrary"/>), so
+    /// checking a crosshair when it is assigned or loaded is enough.
     /// </remarks>
-    sealed class Loadout(IReadOnlyList<WeaponInfo> weapons, Func<string, bool> crosshairExists)
+    sealed class Loadout
     {
+        readonly IReadOnlyList<WeaponInfo> weapons;
+        readonly Func<string, bool> crosshairExists;
         readonly Dictionary<string, Assignment> byScript = new(StringComparer.OrdinalIgnoreCase);
 
-        public IReadOnlyList<WeaponInfo> Weapons => weapons;
-
-        /// <summary>Raised after every change made through this class except <see cref="Restore"/>.</summary>
-        public event EventHandler? Changed;
-
-        public int Count => byScript.Count;
-
-        /// <summary>Copies of every assignment, ordered by script.</summary>
-        public List<Assignment> Assignments =>
-            [.. byScript.Values.OrderBy(a => a.Script, StringComparer.OrdinalIgnoreCase).Select(a => a.Clone())];
-
-        /// <summary>A copy of the weapon's assignment, or null while it keeps its stock crosshair.</summary>
-        public Assignment? For(WeaponInfo weapon) => byScript.TryGetValue(weapon.Script, out var a) ? a.Clone() : null;
-
-        /// <summary>
-        /// Replaces the loadout with saved assignments, dropping those whose weapon or crosshair is gone.
-        /// Loading is not a change, so this does not raise <see cref="Changed"/>.
-        /// </summary>
-        public void Restore(IEnumerable<Assignment> saved)
+        /// <summary>Starts from saved assignments, dropping those whose weapon or crosshair is gone.</summary>
+        public Loadout(IReadOnlyList<WeaponInfo> weapons, Func<string, bool> crosshairExists, IEnumerable<Assignment> saved)
         {
-            byScript.Clear();
+            this.weapons = weapons;
+            this.crosshairExists = crosshairExists;
             foreach (var a in saved)
             {
                 var weapon = weapons.FirstOrDefault(w => w.Script.Equals(a.Script, StringComparison.OrdinalIgnoreCase));
                 if (weapon == null || !crosshairExists(a.Crosshair)) continue;
-                var copy = a.Clone();
-                if (!weapon.Explosive) copy.Explosion = "";
-                byScript[weapon.Script] = copy;
+                byScript[weapon.Script] = weapon.Explosive ? a : a with { Explosion = "" };
             }
         }
+
+        public IReadOnlyList<WeaponInfo> Weapons => weapons;
+
+        /// <summary>Raised after every change.</summary>
+        public event EventHandler? Changed;
+
+        public int Count => byScript.Count;
+
+        /// <summary>Every assignment, ordered by script.</summary>
+        public List<Assignment> Assignments => [.. byScript.Values.OrderBy(a => a.Script, StringComparer.OrdinalIgnoreCase)];
+
+        /// <summary>The weapon's assignment, or null while it keeps its stock crosshair.</summary>
+        public Assignment? For(WeaponInfo weapon) => byScript.GetValueOrDefault(weapon.Script);
 
         /// <summary>Gives the weapons this crosshair, size and explosion; the explosion only sticks to explosive weapons.</summary>
         public void Assign(IEnumerable<WeaponInfo> targets, string crosshair, int size, string explosion)
         {
             if (!crosshairExists(crosshair)) throw new ArgumentException("Unknown crosshair: " + crosshair, nameof(crosshair));
             foreach (var w in targets)
-            {
-                var a = GetOrAdd(w);
-                a.Crosshair = crosshair;
-                a.Size = size;
-                a.Explosion = w.Explosive ? explosion : "";
-            }
+                byScript[w.Script] = new Assignment { Script = w.Script, Crosshair = crosshair, Size = size, Explosion = w.Explosive ? explosion : "" };
             Changed?.Invoke(this, EventArgs.Empty);
         }
 
         /// <summary>Changes the drawn size of those weapons that have a crosshair.</summary>
-        public void SetSize(IEnumerable<WeaponInfo> targets, int size) => Edit(targets, a => a.Size = size);
+        public void SetSize(IEnumerable<WeaponInfo> targets, int size) => Edit(targets, a => a with { Size = size });
 
         /// <summary>Changes the explosion of those weapons that have a crosshair and are explosive.</summary>
-        public void SetExplosion(IEnumerable<WeaponInfo> targets, string explosion) => Edit(targets.Where(w => w.Explosive), a => a.Explosion = explosion);
+        public void SetExplosion(IEnumerable<WeaponInfo> targets, string explosion) =>
+            Edit(targets.Where(w => w.Explosive), a => a with { Explosion = explosion });
 
         /// <summary>Sends the weapons back to their stock crosshair.</summary>
         public void Reset(IEnumerable<WeaponInfo> targets)
@@ -117,8 +124,8 @@ namespace TF2Crosshairs
         }
 
         /// <summary>
-        /// Gives every weapon an outlined copy of its stock crosshair at the stock drawn size. Weapons that draw no
-        /// crosshair (PDAs, sapper, lunchboxes) go back to stock. Explosion choices stay as they were.
+        /// Gives every weapon the outlined copy of its stock crosshair at the stock drawn size. Weapons that draw no
+        /// crosshair go back to stock. Explosion choices stay as they were.
         /// </summary>
         /// <returns>How many weapons got a crosshair, and how many were left alone because the outlined texture is missing.</returns>
         public (int Set, int Missing) ApplyStockPreset()
@@ -126,38 +133,30 @@ namespace TF2Crosshairs
             int set = 0, missing = 0;
             foreach (var w in weapons)
             {
-                if (!StockOutlinePreset.TryGet(Assets.Script(w.Script), out var crosshair, out int size))
+                if (w.StockOutline is not { } stock)
                 {
                     byScript.Remove(w.Script);
                     continue;
                 }
-                if (!crosshairExists(crosshair))
+                if (!crosshairExists(stock.Crosshair))
                 {
                     missing++;
                     continue;
                 }
-                var a = GetOrAdd(w);
-                a.Crosshair = crosshair;
-                a.Size = size;
+                byScript[w.Script] = (For(w) ?? new Assignment { Script = w.Script }) with { Crosshair = stock.Crosshair, Size = stock.Size };
                 set++;
             }
             Changed?.Invoke(this, EventArgs.Empty);
             return (set, missing);
         }
 
-        Assignment GetOrAdd(WeaponInfo w)
-        {
-            if (!byScript.TryGetValue(w.Script, out var a)) byScript[w.Script] = a = new Assignment { Script = w.Script };
-            return a;
-        }
-
-        void Edit(IEnumerable<WeaponInfo> targets, Action<Assignment> edit)
+        void Edit(IEnumerable<WeaponInfo> targets, Func<Assignment, Assignment> edit)
         {
             bool changed = false;
             foreach (var w in targets)
             {
                 if (!byScript.TryGetValue(w.Script, out var a)) continue;
-                edit(a);
+                byScript[w.Script] = edit(a);
                 changed = true;
             }
             if (changed) Changed?.Invoke(this, EventArgs.Empty);

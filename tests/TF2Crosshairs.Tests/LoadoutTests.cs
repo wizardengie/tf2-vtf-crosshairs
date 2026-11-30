@@ -4,33 +4,26 @@ namespace TF2Crosshairs.Tests;
 
 public class LoadoutTests
 {
-    // Real bundled script names, because the stock preset reads the scripts themselves.
-    static readonly WeaponInfo Scattergun = new() { Group = "Scout", Script = "tf_weapon_scattergun", Names = "Scattergun" };
-    static readonly WeaponInfo RocketLauncher = new() { Group = "Soldier", Script = "tf_weapon_rocketlauncher", Names = "Rocket Launcher", Explosive = true };
-    static readonly WeaponInfo Minigun = new() { Group = "Heavy", Script = "tf_weapon_minigun", Names = "Minigun" };
-    static readonly WeaponInfo BuildPda = new() { Group = "Engineer", Script = "tf_weapon_pda_engineer_build", Names = "Build PDA" };
+    static readonly WeaponInfo Scattergun = new() { Script = "scattergun", Names = "Scattergun", StockOutline = ("brackets", 64) };
+    static readonly WeaponInfo RocketLauncher = new() { Script = "rocketlauncher", Names = "Rocket Launcher", Explosive = true, StockOutline = ("circle", 64) };
+    static readonly WeaponInfo Minigun = new() { Script = "minigun", Names = "Minigun", StockOutline = ("bigcircle", 128) };
+    static readonly WeaponInfo BuildPda = new() { Script = "pda", Names = "Build PDA", StockOutline = null };
 
-    static readonly string[] Bundled =
-        ["dot", "circle", "tf2_default_bracketsOL", "tf2_default_circleOL", "tf2_default_bigcircleOL", "tf2_default_plusOL", "tf2_default_mediccrossOL"];
+    static readonly string[] AllCrosshairs = ["dot", "brackets", "circle", "bigcircle"];
 
-    static Loadout Make(params string[] crosshairs)
+    static Loadout Make(IEnumerable<Assignment>? saved = null, params string[] crosshairs)
     {
-        var known = new HashSet<string>(crosshairs.Length > 0 ? crosshairs : Bundled, StringComparer.OrdinalIgnoreCase);
-        return new Loadout([Scattergun, RocketLauncher, Minigun, BuildPda], known.Contains);
+        var known = new HashSet<string>(crosshairs.Length > 0 ? crosshairs : AllCrosshairs, StringComparer.OrdinalIgnoreCase);
+        return new Loadout([Scattergun, RocketLauncher, Minigun, BuildPda], known.Contains, saved ?? []);
     }
 
     static Assignment Saved(string script, string crosshair, int size = 64, string explosion = "") =>
         new() { Script = script, Crosshair = crosshair, Size = size, Explosion = explosion };
 
     [Fact]
-    public void Restore_keeps_only_known_weapons_with_existing_crosshairs()
+    public void Starts_with_only_saved_assignments_whose_weapon_and_crosshair_exist()
     {
-        var loadout = Make();
-        loadout.Restore([
-            Saved("tf_weapon_scattergun", "dot"),
-            Saved("tf_weapon_not_in_catalogue", "dot"),
-            Saved("tf_weapon_minigun", "deleted_custom_crosshair"),
-        ]);
+        var loadout = Make([Saved("scattergun", "dot"), Saved("not_in_catalogue", "dot"), Saved("minigun", "deleted_custom_crosshair")]);
 
         Assert.Equal(1, loadout.Count);
         Assert.Equal("dot", loadout.For(Scattergun)?.Crosshair);
@@ -38,23 +31,12 @@ public class LoadoutTests
     }
 
     [Fact]
-    public void Restore_drops_explosions_from_weapons_that_are_not_explosive()
+    public void Starts_without_explosions_on_weapons_that_are_not_explosive()
     {
-        var loadout = Make();
-        loadout.Restore([Saved("tf_weapon_scattergun", "dot", explosion: "sapper"), Saved("tf_weapon_rocketlauncher", "dot", explosion: "sapper")]);
+        var loadout = Make([Saved("scattergun", "dot", explosion: "sapper"), Saved("rocketlauncher", "dot", explosion: "sapper")]);
 
         Assert.Equal("", loadout.For(Scattergun)?.Explosion);
         Assert.Equal("sapper", loadout.For(RocketLauncher)?.Explosion);
-    }
-
-    [Fact]
-    public void Restore_does_not_count_as_a_change()
-    {
-        var loadout = Make();
-        int changes = 0;
-        loadout.Changed += (s, e) => changes++;
-        loadout.Restore([Saved("tf_weapon_scattergun", "dot")]);
-        Assert.Equal(0, changes);
     }
 
     [Fact]
@@ -67,10 +49,8 @@ public class LoadoutTests
         loadout.Assign([Scattergun, RocketLauncher], "circle", 48, "electric");
 
         Assert.Equal(1, changes);
-        Assert.Equal(new[] { "circle", "circle" }, new[] { loadout.For(Scattergun)!.Crosshair, loadout.For(RocketLauncher)!.Crosshair });
-        Assert.Equal(48, loadout.For(Scattergun)!.Size);
-        Assert.Equal("", loadout.For(Scattergun)!.Explosion);
-        Assert.Equal("electric", loadout.For(RocketLauncher)!.Explosion);
+        Assert.Equal(Saved("scattergun", "circle", 48), loadout.For(Scattergun));
+        Assert.Equal(Saved("rocketlauncher", "circle", 48, "electric"), loadout.For(RocketLauncher));
     }
 
     [Fact]
@@ -84,8 +64,7 @@ public class LoadoutTests
     [Fact]
     public void SetSize_changes_only_weapons_that_have_a_crosshair()
     {
-        var loadout = Make();
-        loadout.Assign([Scattergun], "dot", 64, "");
+        var loadout = Make([Saved("scattergun", "dot")]);
         int changes = 0;
         loadout.Changed += (s, e) => changes++;
 
@@ -102,8 +81,7 @@ public class LoadoutTests
     [Fact]
     public void SetExplosion_leaves_weapons_that_are_not_explosive_alone()
     {
-        var loadout = Make();
-        loadout.Assign([Scattergun, RocketLauncher], "dot", 64, "");
+        var loadout = Make([Saved("scattergun", "dot"), Saved("rocketlauncher", "dot")]);
 
         loadout.SetExplosion([Scattergun, RocketLauncher], "muzzle");
 
@@ -114,8 +92,7 @@ public class LoadoutTests
     [Fact]
     public void Reset_returns_weapons_to_stock_and_only_raises_Changed_when_something_was_assigned()
     {
-        var loadout = Make();
-        loadout.Assign([Scattergun, Minigun], "dot", 64, "");
+        var loadout = Make([Saved("scattergun", "dot"), Saved("minigun", "dot")]);
         int changes = 0;
         loadout.Changed += (s, e) => changes++;
 
@@ -133,44 +110,35 @@ public class LoadoutTests
     }
 
     [Fact]
-    public void Stock_preset_gives_each_weapon_its_outlined_stock_crosshair_and_keeps_explosions()
+    public void Stock_preset_gives_each_weapon_its_stock_outline_and_keeps_explosions()
     {
-        var loadout = Make();
-        loadout.Assign([RocketLauncher, BuildPda], "dot", 64, "pyropool");
+        var loadout = Make([Saved("rocketlauncher", "dot", 40, "pyropool"), Saved("pda", "dot")]);
 
         var (set, missing) = loadout.ApplyStockPreset();
 
         Assert.Equal((3, 0), (set, missing));
-        Assert.Equal(("tf2_default_bracketsOL", 64), (loadout.For(Scattergun)!.Crosshair, loadout.For(Scattergun)!.Size));
-        Assert.Equal(("tf2_default_circleOL", 64), (loadout.For(RocketLauncher)!.Crosshair, loadout.For(RocketLauncher)!.Size));
-        Assert.Equal(("tf2_default_bigcircleOL", 128), (loadout.For(Minigun)!.Crosshair, loadout.For(Minigun)!.Size));
-        Assert.Equal("pyropool", loadout.For(RocketLauncher)!.Explosion);
-        Assert.Null(loadout.For(BuildPda)); // the build PDA draws no crosshair, so it goes back to stock
+        Assert.Equal(Saved("scattergun", "brackets", 64), loadout.For(Scattergun));
+        Assert.Equal(Saved("rocketlauncher", "circle", 64, "pyropool"), loadout.For(RocketLauncher));
+        Assert.Equal(Saved("minigun", "bigcircle", 128), loadout.For(Minigun));
+        Assert.Null(loadout.For(BuildPda)); // draws no crosshair, so it goes back to stock
     }
 
     [Fact]
     public void Stock_preset_counts_and_skips_weapons_whose_outlined_texture_is_missing()
     {
-        var loadout = Make("dot", "tf2_default_bracketsOL", "tf2_default_circleOL");
-        loadout.Assign([Minigun], "dot", 40, "");
+        var loadout = Make([Saved("minigun", "dot", 40)], "dot", "brackets", "circle");
 
         var (set, missing) = loadout.ApplyStockPreset();
 
         Assert.Equal((2, 1), (set, missing));
-        Assert.Equal("dot", loadout.For(Minigun)!.Crosshair); // left as it was
+        Assert.Equal(Saved("minigun", "dot", 40), loadout.For(Minigun)); // left as it was
     }
 
     [Fact]
-    public void Assignments_are_copies_in_script_order()
+    public void Assignments_come_in_script_order()
     {
-        var loadout = Make();
-        loadout.Assign([Minigun, Scattergun], "dot", 64, "");
-
-        var copies = loadout.Assignments;
-        copies[0].Size = 999;
-
-        Assert.Equal(new[] { "tf_weapon_minigun", "tf_weapon_scattergun" }, copies.Select(a => a.Script));
-        Assert.Equal(64, loadout.For(Minigun)!.Size);
+        var loadout = Make([Saved("scattergun", "dot"), Saved("minigun", "dot")]);
+        Assert.Equal(["minigun", "scattergun"], loadout.Assignments.Select(a => a.Script));
     }
 }
 
@@ -182,7 +150,7 @@ public class WeaponInfoTests
         var w = new WeaponInfo { Names = "Scattergun, Force-A-Nature, Back Scatter (+ festive, botkiller and decorated reskins)" };
         Assert.Equal("Scattergun", w.Title);
         Assert.Null(w.Note);
-        Assert.Equal(new[] { "Force-A-Nature", "Back Scatter (+ festive, botkiller and decorated reskins)" }, w.OtherNames);
+        Assert.Equal(["Force-A-Nature", "Back Scatter (+ festive, botkiller and decorated reskins)"], w.OtherNames);
     }
 
     [Fact]
@@ -195,10 +163,16 @@ public class WeaponInfoTests
     }
 
     [Fact]
-    public void Bundled_catalogue_marks_explosive_weapons_from_their_scripts()
+    public void Bundled_catalogue_reads_explosions_and_stock_crosshairs_from_the_scripts()
     {
-        var weapons = WeaponInfo.LoadBundled();
-        Assert.True(weapons.Single(w => w.Script == "tf_weapon_rocketlauncher").Explosive);
-        Assert.False(weapons.Single(w => w.Script == "tf_weapon_scattergun").Explosive);
+        // some scripts are listed under several classes (the Half-Zatoichi's katana), so take the first row of each
+        var weapons = WeaponInfo.LoadBundled().GroupBy(w => w.Script).ToDictionary(g => g.Key, g => g.First());
+
+        Assert.True(weapons["tf_weapon_rocketlauncher"].Explosive);
+        Assert.False(weapons["tf_weapon_scattergun"].Explosive);
+        Assert.Equal(("tf2_default_bracketsOL", 64), weapons["tf_weapon_scattergun"].StockOutline);
+        Assert.Equal(("tf2_default_circleOL", 64), weapons["tf_weapon_rocketlauncher"].StockOutline);
+        Assert.Equal(("tf2_default_bigcircleOL", 128), weapons["tf_weapon_minigun"].StockOutline);
+        Assert.Null(weapons["tf_weapon_pda_engineer_build"].StockOutline);
     }
 }

@@ -76,12 +76,12 @@ namespace TF2Crosshairs
         public static string? NormalizeTfFolder(string? path)
         {
             if (string.IsNullOrWhiteSpace(path)) return null;
-            string? p;
-            try { p = Path.GetFullPath(path.Trim()); } catch { return null; }
-            string child = Path.Combine(p, "tf");
-            if (IsTfFolder(child)) return Path.GetFullPath(child);
-            for (; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
-                if (IsTfFolder(p)) return Path.GetFullPath(p).TrimEnd('\\', '/');
+            string full;
+            try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim())); } catch { return null; }
+            string child = Path.Combine(full, "tf");
+            if (IsTfFolder(child)) return child;
+            for (string? p = full; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+                if (IsTfFolder(p)) return p;
             return null;
         }
 

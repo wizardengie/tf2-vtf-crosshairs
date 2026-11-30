@@ -44,7 +44,7 @@ namespace TF2Crosshairs
     }
 
     /// <summary>A layout panel on the raised panel colour; Theme gives its children the same background.</summary>
-    sealed class RaisedPanel : TableLayoutPanel { }
+    class RaisedPanel : TableLayoutPanel { }
 
     enum TfTextRole { Normal, Muted, Accent }
 
@@ -106,6 +106,14 @@ namespace TF2Crosshairs
         }
 
         public void ApplyFont() => Font = Tf2Fonts.Heading(Points);
+
+        /// <summary>An auto-sized button that runs <paramref name="onClick"/>.</summary>
+        public static TfButton Create(string text, Action onClick, TfButtonKind kind = TfButtonKind.Normal, float points = 11f)
+        {
+            var b = new TfButton { Text = text, AutoSize = true, Kind = kind, Points = points, Margin = new Padding(0, 0, 6, 0) };
+            b.Click += (s, e) => onClick();
+            return b;
+        }
 
         public override Size GetPreferredSize(Size proposedSize)
         {

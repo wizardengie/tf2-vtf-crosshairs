@@ -9,15 +9,13 @@ using System.Text.RegularExpressions;
 
 namespace TF2Crosshairs
 {
-    /// <summary>One weapon script and the crosshair it should get.</summary>
-    public sealed class Assignment
+    /// <summary>One weapon script and the crosshair it should get. Immutable: change one with <c>with</c>.</summary>
+    public sealed record Assignment
     {
-        public string Script = "";     // e.g. tf_weapon_scattergun
-        public string Crosshair = "";  // VTF name without extension
-        public int Size = 64;          // drawn width/height in the weapon script
-        public string Explosion = "";  // key from ExplosionEffects.Options; "" keeps the stock effect
-
-        public Assignment Clone() => new() { Script = Script, Crosshair = Crosshair, Size = Size, Explosion = Explosion };
+        public string Script { get; init; } = "";     // e.g. tf_weapon_scattergun
+        public string Crosshair { get; init; } = "";  // VTF name without extension
+        public int Size { get; init; } = 64;          // drawn width/height in the weapon script
+        public string Explosion { get; init; } = "";  // key from ExplosionEffects.Options; "" keeps the stock effect
 
         /// <summary>"script, crosshair, size, explosion" joined by tabs, as stored in the manifest and the profile.</summary>
         public string ToTsv() => string.Join("\t", Script, Crosshair, Size.ToString(CultureInfo.InvariantCulture), Explosion);
@@ -213,9 +211,13 @@ namespace TF2Crosshairs
             foreach (var parts in Assets.TsvRows(text))
             {
                 if (parts.Length < 2) continue;
-                var a = new Assignment { Script = parts[0].Trim(), Crosshair = parts[1].Trim() };
-                if (parts.Length > 2 && int.TryParse(parts[2], out int size) && size > 0) a.Size = size;
-                if (parts.Length > 3 && ExplosionEffects.IsKnown(parts[3].Trim())) a.Explosion = parts[3].Trim();
+                var a = new Assignment
+                {
+                    Script = parts[0].Trim(),
+                    Crosshair = parts[1].Trim(),
+                    Size = parts.Length > 2 && int.TryParse(parts[2], out int size) && size > 0 ? size : 64,
+                    Explosion = parts.Length > 3 && ExplosionEffects.IsKnown(parts[3].Trim()) ? parts[3].Trim() : "",
+                };
                 if (a.Script.Length > 0 && a.Crosshair.Length > 0) list.Add(a);
             }
             return list;

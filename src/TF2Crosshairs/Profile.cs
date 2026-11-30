@@ -45,10 +45,13 @@ namespace TF2Crosshairs
                     case "weapon":
                         if (parts.Length > 2)
                         {
-                            var a = new Assignment { Script = parts[1], Crosshair = parts[2] };
-                            if (parts.Length > 3 && int.TryParse(parts[3], out int size) && size > 0) a.Size = size;
-                            if (parts.Length > 4 && ExplosionEffects.IsKnown(parts[4])) a.Explosion = parts[4];
-                            p.Assignments.Add(a);
+                            p.Assignments.Add(new Assignment
+                            {
+                                Script = parts[1],
+                                Crosshair = parts[2],
+                                Size = parts.Length > 3 && int.TryParse(parts[3], out int size) && size > 0 ? size : 64,
+                                Explosion = parts.Length > 4 && ExplosionEffects.IsKnown(parts[4]) ? parts[4] : "",
+                            });
                         }
                         break;
                 }

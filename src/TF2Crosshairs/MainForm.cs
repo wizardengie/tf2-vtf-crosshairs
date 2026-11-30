@@ -7,28 +7,16 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace TF2Crosshairs
 {
-    sealed class CrosshairInfo
-    {
-        public string Name = "";
-        public string Pack = "";
-        public byte[] Vtf = [];
-        public Bitmap Image = null!;
-        public string? SourcePath;   // set for crosshairs the user imported
-    }
-
     public sealed class MainForm : Form
     {
         static readonly string[] GroupOrder = ["Scout", "Soldier", "Pyro", "Demoman", "Heavy", "Engineer", "Medic", "Sniper", "Spy", "All classes", "Custom"];
         const int Cell = 64;
 
-        readonly List<CrosshairInfo> crosshairs = [];
+        readonly CrosshairLibrary library;
         readonly Loadout loadout;
         readonly Dictionary<string, Image> thumbs = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, TfButton> classTabs = [];
@@ -52,16 +40,11 @@ namespace TF2Crosshairs
         readonly TfLabel statusLabel = new() { Role = TfTextRole.Muted, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(10, 0, 10, 0) };
         readonly TfButton redButton = new() { Text = "RED", Width = 58, Margin = new Padding(0), SelectedFill = Theme.Red.Accent };
         readonly TfButton bluButton = new() { Text = "BLU", Width = 58, Margin = new Padding(0), SelectedFill = Theme.Blu.Accent };
-        readonly RaisedPanel updateBar = new() { AutoSize = true, ColumnCount = 5, Dock = DockStyle.Top, Visible = false };
-        readonly TfLabel updateLabel = new() { Role = TfTextRole.Accent, TextStyle = FontStyle.Bold, AutoSize = true, Anchor = AnchorStyles.Left };
-        readonly List<TfButton> updateButtons = [];
-        readonly bool justUpdated;
-        UpdateInfo? pendingUpdate;
-        CancellationTokenSource? downloadCancel;
+        readonly UpdateBar updateBar;
 
-        public MainForm(bool justUpdated = false)
+        /// <param name="updatedFrom">The process id of the copy that just updated to this one, if any.</param>
+        public MainForm(int? updatedFrom = null)
         {
-            this.justUpdated = justUpdated;
             Text = "TF2 Weapon Crosshairs";
             Icon = Assets.AppIcon();
             Font = new Font("Segoe UI", 9f);
@@ -72,34 +55,36 @@ namespace TF2Crosshairs
             MinimumSize = new Size(S(1000), S(640));
 
             profile = SafeLoadProfile();
-            loadout = new Loadout(WeaponInfo.LoadBundled(), name => FindCrosshair(name) != null);
-            currentClass = loadout.Weapons.Select(w => w.Group).OrderBy(GroupRank).First();
-            BuildLayout();
-            LoadBundledCrosshairs();
-            LoadCustomCrosshairs();
-            PopulateGallery();
-            RestoreState();
-            PopulateWeapons();
-            ApplyTheme(Theme.ForTeam(profile.Team));
+            library = CrosshairLibrary.LoadBundled();
+            var unreadable = library.LoadImported(profile.CustomCrosshairs);
+            tfFolder = Tf2Locator.NormalizeTfFolder(profile.TfFolder) ?? Tf2Locator.FindTfFolder();
+            Tf2Fonts.Load(tfFolder);
+            loadout = new Loadout(WeaponInfo.LoadBundled(), library.Contains, SavedAssignments());
             loadout.Changed += (s, e) =>
             {
                 RefreshRows();
                 UpdateStatusCount();
                 SaveProfile();
             };
+            currentClass = loadout.Weapons.Select(w => w.Group).OrderBy(GroupRank).First();
+            updateBar = new UpdateBar(profile, SaveProfile);
+
+            BuildLayout();
+            PopulateGallery();
+            PopulateWeapons();
+            ApplyTheme(Theme.ForTeam(profile.Team));
+            UpdateStatusCount();
+            if (unreadable.Count > 0) SetStatus("Could not reload custom crosshair(s): " + string.Join(", ", unreadable));
             Shown += (s, e) =>
             {
                 Theme.ApplyNative(this, Theme.Current); // the child controls have their handles by now
                 cards.SelectFirst();
                 cards.Focus();
-                if (this.justUpdated) SetStatus("Updated to version " + Updater.CurrentVersion + ".");
-                _ = CheckForUpdateAsync();
+                if (updatedFrom != null) SetStatus("Updated to version " + Updater.CurrentVersion + ".");
+                Updater.ConfirmStarted(updatedFrom);
+                _ = updateBar.CheckAsync();
             };
-            FormClosing += (s, e) =>
-            {
-                downloadCancel?.Cancel();
-                SaveProfile();
-            };
+            FormClosing += (s, e) => SaveProfile();
         }
 
         /// <summary>A size in 96 DPI pixels, scaled for this screen.</summary>
@@ -140,7 +125,7 @@ namespace TF2Crosshairs
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.Controls.Add(BuildTopBar(), 0, 0);
-            root.Controls.Add(BuildUpdateBar(), 0, 1);
+            root.Controls.Add(updateBar, 0, 1);
             root.Controls.Add(warnLabel, 0, 2);
             root.Controls.Add(BuildClassTabs(), 0, 3);
             root.Controls.Add(BuildMainArea(), 0, 4);
@@ -148,21 +133,6 @@ namespace TF2Crosshairs
             Controls.Add(root);
         }
 
-        /// <summary>Hidden until the startup check finds a newer release on GitHub.</summary>
-        Control BuildUpdateBar()
-        {
-            updateBar.Padding = new Padding(S(10), S(6), S(6), S(6));
-            updateBar.Margin = new Padding(0, 0, 0, S(6));
-            AddColumns(updateBar, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
-            updateButtons.AddRange([
-                MakeButton("Update", DownloadUpdate, TfButtonKind.Primary),
-                MakeButton("What's new", () => Updater.OpenReleasesPage(pendingUpdate?.PageUrl ?? Updater.ReleasesPage)),
-                MakeButton("Skip this version", SkipUpdate),
-                MakeButton("Later", () => updateBar.Visible = false),
-            ]);
-            AddCells(updateBar, 0, [updateLabel, .. updateButtons]);
-            return updateBar;
-        }
 
         /// <summary>Title, install folder, help and the RED/BLU switch.</summary>
         Control BuildTopBar()
@@ -179,7 +149,7 @@ namespace TF2Crosshairs
             team.Controls.Add(redButton);
             team.Controls.Add(bluButton);
 
-            AddCells(top, 0, title, Caption("Install folder"), tfBox, MakeButton("Browse", BrowseTfFolder), MakeButton("How it works", ShowHelp), team);
+            AddCells(top, 0, title, Caption("Install folder"), tfBox, TfButton.Create("Browse", BrowseTfFolder), TfButton.Create("How it works", ShowHelp), team);
             return top;
         }
 
@@ -225,7 +195,7 @@ namespace TF2Crosshairs
             var heading = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, S(6)) };
             AddColumns(heading, SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
             filterBox.TextChanged += (s, e) => { if (!updatingUi) { PopulateWeapons(); cards.SelectFirst(); } };
-            AddCells(heading, 0, classLabel, filterBox, MakeButton("Select all", () => cards.SelectAll()));
+            AddCells(heading, 0, classLabel, filterBox, TfButton.Create("Select all", () => cards.SelectAll()));
 
             cards.Margin = new Padding(0);
             cards.SelectionChanged += (s, e) => OnWeaponSelectionChanged();
@@ -277,8 +247,8 @@ namespace TF2Crosshairs
             var buttons = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, RowCount = 2, Dock = DockStyle.Top, Margin = new Padding(0) };
             AddColumns(buttons, SizeType.Percent, SizeType.Percent);
             buttons.ColumnStyles[0].Width = buttons.ColumnStyles[1].Width = 50;
-            AddCells(buttons, 0, Stretched(MakeButton("Use for all weapons", ApplyToAll)), Stretched(MakeButton(StockOutlinePreset.Label, ApplyStockOutlinePreset)));
-            AddCells(buttons, 1, Stretched(MakeButton("Reset selected", ClearSelected)), Stretched(MakeButton("Add custom .vtf", AddCustomCrosshairs)));
+            AddCells(buttons, 0, Stretched(TfButton.Create("Use for all weapons", ApplyToAll)), Stretched(TfButton.Create(StockOutlinePreset.Label, ApplyStockOutlinePreset)));
+            AddCells(buttons, 1, Stretched(TfButton.Create("Reset selected", ClearSelected)), Stretched(TfButton.Create("Add custom .vtf", AddCustomCrosshairs)));
             settings.Controls.Add(buttons, 0, 3);
 
             panel.Controls.Add(settings, 0, 1);
@@ -303,12 +273,12 @@ namespace TF2Crosshairs
         {
             var bottom = new TableLayoutPanel { AutoSize = true, ColumnCount = 5, Dock = DockStyle.Top, Margin = new Padding(0) };
             AddColumns(bottom, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.Percent, SizeType.AutoSize);
-            var install = MakeButton("Install into TF2", Install, TfButtonKind.Primary, 15f);
+            var install = TfButton.Create("Install into TF2", Install, TfButtonKind.Primary, 15f);
             install.MinimumSize = new Size(0, S(46));
-            var reset = MakeButton("Reset all weapons", ClearAll, TfButtonKind.Danger);
+            var reset = TfButton.Create("Reset all weapons", ClearAll, TfButtonKind.Danger);
             reset.Anchor = AnchorStyles.Right;
-            var zip = MakeButton("Save ZIP", SaveZip);
-            var folder = MakeButton("Open custom folder", OpenCustomFolder);
+            var zip = TfButton.Create("Save ZIP", SaveZip);
+            var folder = TfButton.Create("Open custom folder", OpenCustomFolder);
             zip.Anchor = folder.Anchor = AnchorStyles.Left;
             AddCells(bottom, 0, install, zip, folder, statusLabel, reset);
             return bottom;
@@ -316,13 +286,6 @@ namespace TF2Crosshairs
 
         TfLabel Caption(string text, int left = 0) =>
             new() { Text = text, Role = TfTextRole.Muted, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(left, 0, S(6), 0) };
-
-        static TfButton MakeButton(string text, Action onClick, TfButtonKind kind = TfButtonKind.Normal, float points = 11f)
-        {
-            var b = new TfButton { Text = text, AutoSize = true, Kind = kind, Points = points, Margin = new Padding(0, 0, 6, 0) };
-            b.Click += (s, e) => onClick();
-            return b;
-        }
 
         static TfButton Stretched(TfButton b)
         {
@@ -345,98 +308,25 @@ namespace TF2Crosshairs
 
         // ------------------------------------------------------------------ data
 
-        void LoadBundledCrosshairs()
+        /// <summary>The assignments to start from: the profile's, or when it has none, whatever this app last installed.</summary>
+        List<Assignment> SavedAssignments()
         {
-            var packs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var order = new List<string>();
-            foreach (var parts in Assets.TsvRows(Assets.Text("crosshairs.tsv")))
-            {
-                if (parts.Length < 2) continue;
-                packs[parts[0]] = parts[1];
-                order.Add(parts[0]);
-            }
-            var names = Assets.CrosshairNames().ToList();
-            // keep the catalog order, then anything unlisted
-            foreach (var name in order.Where(n => names.Contains(n, StringComparer.OrdinalIgnoreCase))
-                                     .Concat(names.Where(n => !packs.ContainsKey(n))))
-            {
-                if (crosshairs.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
-                byte[] vtf = Assets.Crosshair(name);
-                try
-                {
-                    crosshairs.Add(new CrosshairInfo { Name = name, Pack = packs.GetValueOrDefault(name, "Other"), Vtf = vtf, Image = Vtf.Decode(vtf) });
-                }
-                catch (Exception)
-                {
-                    // a broken bundled file should not take the whole app down
-                }
-            }
-        }
-
-        void LoadCustomCrosshairs()
-        {
-            var missing = new List<string>();
-            foreach (var (name, path) in profile.CustomCrosshairs)
-            {
-                try
-                {
-                    if (!File.Exists(path)) { missing.Add(name); continue; }
-                    var bytes = File.ReadAllBytes(path);
-                    AddCustomCrosshair(name, bytes, Vtf.Decode(bytes), path);
-                }
-                catch (Exception)
-                {
-                    missing.Add(name);
-                }
-            }
-            if (missing.Count > 0)
-                SetStatus("Could not reload custom crosshair(s): " + string.Join(", ", missing));
-        }
-
-        /// <summary>Adds an imported crosshair, or replaces the texture of the one with that name.</summary>
-        void AddCustomCrosshair(string name, byte[] vtf, Bitmap image, string sourcePath)
-        {
-            var existing = crosshairs.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (existing != null)
-            {
-                existing.Vtf = vtf;
-                existing.Image.Dispose();
-                existing.Image = image;
-                existing.SourcePath = sourcePath;
-                return;
-            }
-            crosshairs.Add(new CrosshairInfo { Name = name, Pack = "Custom", Vtf = vtf, Image = image, SourcePath = sourcePath });
-        }
-
-        CrosshairInfo? FindCrosshair(string? name) =>
-            string.IsNullOrEmpty(name) ? null : crosshairs.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-        void RestoreState()
-        {
-            tfFolder = Tf2Locator.NormalizeTfFolder(profile.TfFolder) ?? Tf2Locator.FindTfFolder();
-            Tf2Fonts.Load(tfFolder);
-
-            var source = profile.Assignments;
-            if (source.Count == 0 && tfFolder != null)
-            {
-                // Nothing saved yet: pick up whatever this app (or an earlier run) installed last time.
-                string manifest = Packager.ManifestPath(Tf2Locator.CustomFolder(tfFolder));
-                try { if (File.Exists(manifest)) source = Packager.ParseManifest(File.ReadAllText(manifest)); } catch { }
-            }
-            loadout.Restore(source);
-            UpdateStatusCount();
+            if (profile.Assignments.Count > 0 || tfFolder == null) return profile.Assignments;
+            string manifest = Packager.ManifestPath(Tf2Locator.CustomFolder(tfFolder));
+            try { if (File.Exists(manifest)) return Packager.ParseManifest(File.ReadAllText(manifest)); } catch { }
+            return profile.Assignments;
         }
 
         // ------------------------------------------------------------------ list population
 
-        void PopulateGallery() => WithoutEvents(() =>
+        void PopulateGallery()
         {
             var old = thumbs.Values.ToList();
             thumbs.Clear();
 
             // keep the catalog's pack order, custom crosshairs first
             var items = new List<GalleryItem>();
-            foreach (var c in crosshairs.GroupBy(c => c.Pack).OrderBy(g => g.Key == "Custom" ? -1 : 0).SelectMany(g => g))
+            foreach (var c in library.Items.GroupBy(c => c.Pack).OrderBy(g => g.Key == "Custom" ? -1 : 0).SelectMany(g => g))
             {
                 var thumb = MakeThumb(c.Image, Cell);
                 thumbs[c.Name] = thumb;
@@ -445,7 +335,7 @@ namespace TF2Crosshairs
             gallery.SetItems(items);
             RefreshRows(); // the weapon cards show the old thumbnails until they are refilled
             foreach (var image in old) image.Dispose();
-        });
+        }
 
         static Bitmap MakeThumb(Bitmap src, int cell)
         {
@@ -560,31 +450,24 @@ namespace TF2Crosshairs
 
         void OnWeaponSelectionChanged()
         {
-            if (updatingUi) return;
-            WithoutEvents(() =>
+            var sel = SelectedWeapons();
+            explosionBox.Enabled = sel.Any(w => w.Explosive);
+            if (sel.Count > 0)
             {
-                var sel = SelectedWeapons();
-                explosionBox.Enabled = sel.Any(w => w.Explosive);
-                var first = sel.FirstOrDefault();
-                if (first == null) return;
-                if (loadout.For(first) is { } a)
+                var a = loadout.For(sel[0]);
+                gallery.Select(a?.Crosshair);
+                WithoutEvents(() =>
                 {
-                    gallery.Select(a.Crosshair);
-                    SetSize(a.Size);
-                    SetExplosionKey(a.Explosion);
-                }
-                else
-                {
-                    gallery.Select(null);
-                    SetExplosionKey("");
-                }
-            });
+                    if (a != null) SetSize(a.Size);
+                    SetExplosionKey(a?.Explosion ?? "");
+                });
+            }
             UpdatePreview();
         }
 
+        /// <summary>Raised only when the user clicks a crosshair.</summary>
         void OnGallerySelectionChanged()
         {
-            if (updatingUi) return;
             if (SelectedCrosshair() is { } c)
             {
                 var sel = SelectedWeapons();
@@ -641,7 +524,7 @@ namespace TF2Crosshairs
         void ApplyStockOutlinePreset()
         {
             var (set, missing) = loadout.ApplyStockPreset();
-            WithoutEvents(() => gallery.Select(null));
+            gallery.Select(null);
             UpdatePreview();
             SetStatus("Stock-look preset: " + set + " weapons now use an outlined copy of their stock crosshair." +
                       (missing > 0 ? " " + missing + " skipped because their texture is missing." : ""));
@@ -666,7 +549,8 @@ namespace TF2Crosshairs
         /// <summary>After weapons went back to stock: clear the crosshair and explosion pickers.</summary>
         void ClearPickers()
         {
-            WithoutEvents(() => { gallery.Select(null); SetExplosionKey(""); });
+            gallery.Select(null);
+            WithoutEvents(() => SetExplosionKey(""));
             UpdatePreview();
         }
 
@@ -678,32 +562,24 @@ namespace TF2Crosshairs
             string? last = null;
             foreach (var path in dlg.FileNames)
             {
-                try { last = ImportCrosshair(path); }
+                try
+                {
+                    string name = library.Import(path);
+                    profile.CustomCrosshairs.RemoveAll(kv => kv.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    profile.CustomCrosshairs.Add(new(name, path));
+                    last = name;
+                }
                 catch (Exception ex) { errors.Add(Path.GetFileName(path) + ": " + ex.Message); }
             }
             PopulateGallery();
             SaveProfile();
             if (last != null)
             {
-                WithoutEvents(() => gallery.Select(last));
+                gallery.Select(last);
                 UpdatePreview();
             }
             if (errors.Count > 0)
                 Notify("Some files could not be added:\n\n" + string.Join("\n", errors), MessageBoxIcon.Warning);
-        }
-
-        /// <summary>Loads one .vtf as a custom crosshair and remembers it in the profile; returns the name it got.</summary>
-        string ImportCrosshair(string path)
-        {
-            var bytes = File.ReadAllBytes(path);
-            var image = Vtf.Decode(bytes);
-            string name = Regex.Replace(Path.GetFileNameWithoutExtension(path), "[^A-Za-z0-9_\\-]", "_");
-            if (name.Length == 0) name = "custom";
-            if (FindCrosshair(name) is { SourcePath: null }) name += "_custom";
-            AddCustomCrosshair(name, bytes, image, path);
-            profile.CustomCrosshairs.RemoveAll(kv => kv.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
-            profile.CustomCrosshairs.Add(new(name, path));
-            return name;
         }
 
         // ------------------------------------------------------------------ output
@@ -718,7 +594,7 @@ namespace TF2Crosshairs
             }
             try
             {
-                return Packager.BuildFiles(list, name => FindCrosshair(name)!.Vtf, Assets.Script);
+                return Packager.BuildFiles(list, name => library.Find(name)!.Vtf, Assets.Script);
             }
             catch (Exception ex)
             {
@@ -835,70 +711,6 @@ namespace TF2Crosshairs
             if (bad)
                 warnLabel.Text = "Heads-up: your config.cfg has cl_crosshair_file \"" + value + "\". Set the crosshair to None in TF2's options " +
                                  "(or run cl_crosshair_file \"\" in the console) or weapon crosshairs will not show.";
-        }
-
-        // ------------------------------------------------------------------ updates
-
-        async Task CheckForUpdateAsync()
-        {
-            UpdateInfo? update;
-            try { update = await Updater.CheckAsync(); }
-            catch { return; } // the update check must never take the app down
-            if (update == null || IsDisposed || string.Equals(update.Tag, profile.SkippedUpdate, StringComparison.OrdinalIgnoreCase)) return;
-            pendingUpdate = update;
-            updateLabel.Text = "Version " + update.Version + " is available. You have " + Updater.CurrentVersion + ".";
-            updateBar.Visible = true;
-        }
-
-        async void DownloadUpdate()
-        {
-            if (pendingUpdate is not { } update || downloadCancel != null) return;
-            foreach (var b in updateButtons) b.Enabled = false;
-            downloadCancel = new CancellationTokenSource();
-            string downloading = "Downloading version " + update.Version + "... ";
-            updateLabel.Text = downloading;
-            int shown = -1;
-            var progress = new Progress<double>(f =>
-            {
-                int percent = (int)(f * 100);
-                if (percent != shown) updateLabel.Text = downloading + (shown = percent) + "%";
-            });
-            try
-            {
-                string file = await Updater.DownloadAsync(update, progress, downloadCancel.Token);
-                updateLabel.Text = "Restarting into version " + update.Version + "...";
-                SaveProfile();
-                Updater.InstallAndRestart(file);
-                Close();
-                return;
-            }
-            catch (OperationCanceledException) when (downloadCancel.IsCancellationRequested)
-            {
-                return; // the window is closing
-            }
-            catch (UnauthorizedAccessException)
-            {
-                Notify("The app cannot replace itself in this folder:\n" + Path.GetDirectoryName(Environment.ProcessPath) +
-                    "\n\nThe download page will open instead. Save the new exe over this one, or move the app to a folder you can write to, such as your Desktop.",
-                    MessageBoxIcon.Warning);
-                Updater.OpenReleasesPage(update.PageUrl);
-            }
-            catch (Exception ex)
-            {
-                Notify("The update did not finish:\n" + ex.Message + "\n\nYour current version is unchanged. You can try again, or download it from the releases page.",
-                    MessageBoxIcon.Warning);
-            }
-            downloadCancel.Dispose();
-            downloadCancel = null;
-            updateLabel.Text = "Version " + update.Version + " is available. You have " + Updater.CurrentVersion + ".";
-            foreach (var b in updateButtons) b.Enabled = true;
-        }
-
-        void SkipUpdate()
-        {
-            profile.SkippedUpdate = pendingUpdate?.Tag;
-            updateBar.Visible = false;
-            SaveProfile();
         }
 
         // ------------------------------------------------------------------ misc
