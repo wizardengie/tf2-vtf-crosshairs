@@ -92,12 +92,19 @@ namespace TF2Crosshairs
         /// <summary>The weapon's assignment, or null while it keeps its stock crosshair.</summary>
         public Assignment? For(WeaponInfo weapon) => byScript.GetValueOrDefault(weapon.Script);
 
-        /// <summary>Gives the weapons this crosshair, size and explosion; the explosion only sticks to explosive weapons.</summary>
-        public void Assign(IEnumerable<WeaponInfo> targets, string crosshair, int size, string explosion)
+        /// <summary>
+        /// Gives the weapons this crosshair and size. Weapons that already had a crosshair keep their explosion
+        /// (it changes only through <see cref="SetExplosion"/>); explosive weapons getting their first crosshair
+        /// start with <paramref name="explosionForNew"/>.
+        /// </summary>
+        public void Assign(IEnumerable<WeaponInfo> targets, string crosshair, int size, string explosionForNew)
         {
             if (!crosshairExists(crosshair)) throw new ArgumentException("Unknown crosshair: " + crosshair, nameof(crosshair));
             foreach (var w in targets)
-                byScript[w.Script] = new Assignment { Script = w.Script, Crosshair = crosshair, Size = size, Explosion = w.Explosive ? explosion : "" };
+            {
+                var start = For(w) ?? new Assignment { Script = w.Script, Explosion = w.Explosive ? explosionForNew : "" };
+                byScript[w.Script] = start with { Crosshair = crosshair, Size = size };
+            }
             Changed?.Invoke(this, EventArgs.Empty);
         }
 

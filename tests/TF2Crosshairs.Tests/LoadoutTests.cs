@@ -54,6 +54,32 @@ public class LoadoutTests
     }
 
     [Fact]
+    public void Assign_keeps_the_explosion_of_weapons_that_already_had_a_crosshair()
+    {
+        // Picking a crosshair with several weapons selected: the explosion box shows the first weapon's
+        // "Default explosion", which must not wipe a later weapon's own choice.
+        var loadout = Make([Saved("rocketlauncher", "dot", 64, "sapper")]);
+
+        loadout.Assign([Scattergun, RocketLauncher], "circle", 48, "");
+
+        Assert.Equal(Saved("rocketlauncher", "circle", 48, "sapper"), loadout.For(RocketLauncher));
+        Assert.Equal(Saved("scattergun", "circle", 48), loadout.For(Scattergun));
+    }
+
+    [Fact]
+    public void Assigning_to_every_weapon_keeps_existing_explosions_and_gives_new_ones_the_chosen_one()
+    {
+        var directHit = new WeaponInfo { Script = "directhit", Names = "Direct Hit", Explosive = true };
+        var loadout = new Loadout([RocketLauncher, directHit, Scattergun], _ => true, [Saved("rocketlauncher", "dot", 64, "sapper")]);
+
+        loadout.Assign(loadout.Weapons, "circle", 64, "muzzle");
+
+        Assert.Equal("sapper", loadout.For(RocketLauncher)!.Explosion); // kept
+        Assert.Equal("muzzle", loadout.For(directHit)!.Explosion);      // first crosshair: takes the chosen one
+        Assert.Equal("", loadout.For(Scattergun)!.Explosion);           // not explosive
+    }
+
+    [Fact]
     public void Assign_refuses_a_crosshair_that_does_not_exist()
     {
         var loadout = Make();
