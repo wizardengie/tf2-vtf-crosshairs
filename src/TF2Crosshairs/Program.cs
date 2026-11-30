@@ -20,12 +20,16 @@ namespace TF2Crosshairs
                 return 0;
             }
 
+            // "--updated <pid>": started by the updater, which is replacing the copy with that process id.
+            bool updated = args.Length >= 1 && args[0] == "--updated";
+            Updater.CleanUp(updated && args.Length >= 2 ? args[1] : null);
+
             ApplicationConfiguration.Initialize(); // DPI mode, visual styles and default font from the project file
             Application.ThreadException += (s, e) => ReportCrash(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => ReportCrash(e.ExceptionObject as Exception);
             try
             {
-                Application.Run(new MainForm());
+                Application.Run(new MainForm(justUpdated: updated));
             }
             catch (Exception ex)
             {

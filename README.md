@@ -25,6 +25,13 @@ folder is fine) and run it.
 
 Your setup is saved to `%APPDATA%\TF2Crosshairs`, so it is still there next time you open the app.
 
+**Updates.** Versions after 1.3.1 check this repository's releases when they start (1.3.1 and
+earlier need to be replaced by hand once). When a
+newer version is out, a bar at the top offers to update: it downloads the new exe, checks it against
+the SHA-256 GitHub lists for it, swaps it in and restarts. Nothing changes unless you click
+**Update**, and **Skip this version** hides the bar until the next release. If the app sits in a
+folder it cannot write to (such as Program Files), it opens the download page instead.
+
 ![screenshot](docs/screenshot.png)
 
 ## Using it
@@ -110,11 +117,16 @@ The first command makes the self-contained exe (about 47 MB), the second the sma
 .NET 10 Desktop Runtime. The GitHub Actions workflow does the same on every push and attaches both to a
 release when you push a `v*` tag.
 
+The in-app updater compares the `v*` tag of the latest release with `<Version>` in the project file,
+so every release needs a higher version than the last: re-releasing a fix under the same version
+never reaches people who already have it. Keep the two download names (`TF2Crosshairs.exe` and
+`TF2Crosshairs-slim.exe`) as they are, since each build looks for its own name in the release.
+
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset. |
+| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `Updater.cs` the update check and self-replace. |
 | `assets/crosshairs/*.vtf` | The 110 crosshair textures: outlined copies of the game's default per-weapon crosshairs and of `crosshair1` to `crosshair7`, plus Leth's pack, Tob's black brackets, xhairshadow, CPMA and Quake Live from the cfg.tf repository. |
 | `assets/crosshairs.tsv` | Which pack each texture belongs to (anything unlisted shows up under "Other"). |
 | `assets/scripts/*.txt` | The stock weapon scripts, decrypted from the game's `.ctx` files, used as the base for patching. |

@@ -8,6 +8,8 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace TF2Crosshairs
@@ -59,9 +61,16 @@ namespace TF2Crosshairs
         readonly TfLabel statusLabel = new() { Role = TfTextRole.Muted, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(10, 0, 10, 0) };
         readonly TfButton redButton = new() { Text = "RED", Width = 58, Margin = new Padding(0), SelectedFill = Theme.Red.Accent };
         readonly TfButton bluButton = new() { Text = "BLU", Width = 58, Margin = new Padding(0), SelectedFill = Theme.Blu.Accent };
+        readonly RaisedPanel updateBar = new() { AutoSize = true, ColumnCount = 5, Dock = DockStyle.Top, Visible = false };
+        readonly TfLabel updateLabel = new() { Role = TfTextRole.Accent, TextStyle = FontStyle.Bold, AutoSize = true, Anchor = AnchorStyles.Left };
+        readonly List<TfButton> updateButtons = [];
+        readonly bool justUpdated;
+        UpdateInfo? pendingUpdate;
+        CancellationTokenSource? downloadCancel;
 
-        public MainForm()
+        public MainForm(bool justUpdated = false)
         {
+            this.justUpdated = justUpdated;
             Text = "TF2 Weapon Crosshairs";
             Icon = Assets.AppIcon();
             Font = new Font("Segoe UI", 9f);
@@ -86,8 +95,14 @@ namespace TF2Crosshairs
                 Theme.ApplyNative(this, Theme.Current); // the child controls have their handles by now
                 cards.SelectFirst();
                 cards.Focus();
+                if (this.justUpdated) SetStatus("Updated to version " + Updater.CurrentVersion + ".");
+                _ = CheckForUpdateAsync();
             };
-            FormClosing += (s, e) => SaveProfile();
+            FormClosing += (s, e) =>
+            {
+                downloadCancel?.Cancel();
+                SaveProfile();
+            };
         }
 
         /// <summary>A size in 96 DPI pixels, scaled for this screen.</summary>
@@ -119,19 +134,37 @@ namespace TF2Crosshairs
 
         void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(S(12), S(10), S(12), S(10)) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(S(12), S(10), S(12), S(10)) };
             AddColumns(root, SizeType.Percent);
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(62)));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.Controls.Add(BuildTopBar(), 0, 0);
-            root.Controls.Add(warnLabel, 0, 1);
-            root.Controls.Add(BuildClassTabs(), 0, 2);
-            root.Controls.Add(BuildMainArea(), 0, 3);
-            root.Controls.Add(BuildBottomBar(), 0, 4);
+            root.Controls.Add(BuildUpdateBar(), 0, 1);
+            root.Controls.Add(warnLabel, 0, 2);
+            root.Controls.Add(BuildClassTabs(), 0, 3);
+            root.Controls.Add(BuildMainArea(), 0, 4);
+            root.Controls.Add(BuildBottomBar(), 0, 5);
             Controls.Add(root);
+        }
+
+        /// <summary>Hidden until the startup check finds a newer release on GitHub.</summary>
+        Control BuildUpdateBar()
+        {
+            updateBar.Padding = new Padding(S(10), S(6), S(6), S(6));
+            updateBar.Margin = new Padding(0, 0, 0, S(6));
+            AddColumns(updateBar, SizeType.Percent, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize, SizeType.AutoSize);
+            updateButtons.AddRange([
+                MakeButton("Update", DownloadUpdate, TfButtonKind.Primary),
+                MakeButton("What's new", () => Updater.OpenReleasesPage(pendingUpdate?.PageUrl ?? Updater.ReleasesPage)),
+                MakeButton("Skip this version", SkipUpdate),
+                MakeButton("Later", () => updateBar.Visible = false),
+            ]);
+            AddCells(updateBar, 0, [updateLabel, .. updateButtons]);
+            return updateBar;
         }
 
         /// <summary>Title, install folder, help and the RED/BLU switch.</summary>
@@ -890,6 +923,70 @@ namespace TF2Crosshairs
             if (bad)
                 warnLabel.Text = "Heads-up: your config.cfg has cl_crosshair_file \"" + value + "\". Set the crosshair to None in TF2's options " +
                                  "(or run cl_crosshair_file \"\" in the console) or weapon crosshairs will not show.";
+        }
+
+        // ------------------------------------------------------------------ updates
+
+        async Task CheckForUpdateAsync()
+        {
+            UpdateInfo? update;
+            try { update = await Updater.CheckAsync(); }
+            catch { return; } // the update check must never take the app down
+            if (update == null || IsDisposed || string.Equals(update.Tag, profile.SkippedUpdate, StringComparison.OrdinalIgnoreCase)) return;
+            pendingUpdate = update;
+            updateLabel.Text = "Version " + update.Version + " is available. You have " + Updater.CurrentVersion + ".";
+            updateBar.Visible = true;
+        }
+
+        async void DownloadUpdate()
+        {
+            if (pendingUpdate is not { } update || downloadCancel != null) return;
+            foreach (var b in updateButtons) b.Enabled = false;
+            downloadCancel = new CancellationTokenSource();
+            string downloading = "Downloading version " + update.Version + "... ";
+            updateLabel.Text = downloading;
+            int shown = -1;
+            var progress = new Progress<double>(f =>
+            {
+                int percent = (int)(f * 100);
+                if (percent != shown) updateLabel.Text = downloading + (shown = percent) + "%";
+            });
+            try
+            {
+                string file = await Updater.DownloadAsync(update, progress, downloadCancel.Token);
+                updateLabel.Text = "Restarting into version " + update.Version + "...";
+                SaveProfile();
+                Updater.InstallAndRestart(file);
+                Close();
+                return;
+            }
+            catch (OperationCanceledException) when (downloadCancel.IsCancellationRequested)
+            {
+                return; // the window is closing
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Notify("The app cannot replace itself in this folder:\n" + Path.GetDirectoryName(Environment.ProcessPath) +
+                    "\n\nThe download page will open instead. Save the new exe over this one, or move the app to a folder you can write to, such as your Desktop.",
+                    MessageBoxIcon.Warning);
+                Updater.OpenReleasesPage(update.PageUrl);
+            }
+            catch (Exception ex)
+            {
+                Notify("The update did not finish:\n" + ex.Message + "\n\nYour current version is unchanged. You can try again, or download it from the releases page.",
+                    MessageBoxIcon.Warning);
+            }
+            downloadCancel.Dispose();
+            downloadCancel = null;
+            updateLabel.Text = "Version " + update.Version + " is available. You have " + Updater.CurrentVersion + ".";
+            foreach (var b in updateButtons) b.Enabled = true;
+        }
+
+        void SkipUpdate()
+        {
+            profile.SkippedUpdate = pendingUpdate?.Tag;
+            updateBar.Visible = false;
+            SaveProfile();
         }
 
         // ------------------------------------------------------------------ misc

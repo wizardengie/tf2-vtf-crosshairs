@@ -10,6 +10,8 @@ namespace TF2Crosshairs
     {
         public string? TfFolder;
         public string Team = Theme.Red.Team;
+        /// <summary>The release tag the user chose to skip, so the update bar stays hidden until a newer one.</summary>
+        public string? SkippedUpdate;
         public readonly List<Assignment> Assignments = [];
         /// <summary>Custom crosshairs the user imported: name -> original .vtf path.</summary>
         public readonly List<KeyValuePair<string, string>> CustomCrosshairs = [];
@@ -34,6 +36,9 @@ namespace TF2Crosshairs
                     case "team":
                         if (parts.Length > 1) p.Team = parts[1];
                         break;
+                    case "skipupdate":
+                        if (parts.Length > 1) p.SkippedUpdate = parts[1];
+                        break;
                     case "custom":
                         if (parts.Length > 2) p.CustomCrosshairs.Add(new(parts[1], parts[2]));
                         break;
@@ -56,6 +61,7 @@ namespace TF2Crosshairs
             var sb = new StringBuilder();
             if (!string.IsNullOrEmpty(TfFolder)) sb.Append("tf\t").Append(TfFolder).Append("\r\n");
             sb.Append("team\t").Append(Team).Append("\r\n");
+            if (!string.IsNullOrEmpty(SkippedUpdate)) sb.Append("skipupdate\t").Append(SkippedUpdate).Append("\r\n");
             foreach (var c in CustomCrosshairs) sb.Append("custom\t").Append(c.Key).Append('\t').Append(c.Value).Append("\r\n");
             foreach (var a in Assignments) sb.Append("weapon\t").Append(a.ToTsv()).Append("\r\n");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
