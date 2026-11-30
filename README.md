@@ -126,7 +126,9 @@ never reaches people who already have it. Keep the two download names (`TF2Cross
 
 | Path | What it is |
 | --- | --- |
-| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `Updater.cs` the update check and self-replace. |
+| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Loadout.cs` holds the weapon catalogue and the rules for assignments, `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `Updater.cs` the update check and self-replace. |
+| `tests/TF2Crosshairs.Tests/` | xUnit tests for the loadout rules; run them with `dotnet test tests/TF2Crosshairs.Tests`. |
+| `GLOSSARY.md` | The names the code uses for weapons, assignments, the loadout, packages and the profile. |
 | `assets/crosshairs/*.vtf` | The 110 crosshair textures: outlined copies of the game's default per-weapon crosshairs and of `crosshair1` to `crosshair7`, plus Leth's pack, Tob's black brackets, xhairshadow, CPMA and Quake Live from the cfg.tf repository. |
 | `assets/crosshairs.tsv` | Which pack each texture belongs to (anything unlisted shows up under "Other"). |
 | `assets/scripts/*.txt` | The stock weapon scripts, decrypted from the game's `.ctx` files, used as the base for patching. |

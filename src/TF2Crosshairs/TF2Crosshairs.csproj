@@ -38,6 +38,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TF2Crosshairs.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Everything the app needs is embedded, so the published output is a single exe. -->
     <EmbeddedResource Include="..\..\assets\crosshairs\*.vtf" LogicalName="crosshairs/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\assets\scripts\*.txt" LogicalName="scripts/%(Filename)%(Extension)" />

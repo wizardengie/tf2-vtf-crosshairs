@@ -11,6 +11,7 @@ namespace TF2Crosshairs
         public string Name = "";
         public string Group = "";
         public Image Image = null!;
+        public string ToolTip = "";
         public object? Tag;
         internal Rectangle Bounds;
     }
@@ -122,7 +123,7 @@ namespace TF2Crosshairs
             if (!ReferenceEquals(h, hover))
             {
                 hover = h;
-                tip.SetToolTip(this, h == null ? "" : h.Name + " (" + h.Image.Width + "x" + h.Image.Height + ")");
+                tip.SetToolTip(this, h?.ToolTip ?? "");
                 Invalidate();
             }
         }

@@ -14,14 +14,6 @@ using System.Windows.Forms;
 
 namespace TF2Crosshairs
 {
-    sealed class WeaponInfo
-    {
-        public string Group = "";
-        public string Script = "";
-        public string Names = "";
-        public bool Explosive;
-    }
-
     sealed class CrosshairInfo
     {
         public string Name = "";
@@ -36,9 +28,8 @@ namespace TF2Crosshairs
         static readonly string[] GroupOrder = ["Scout", "Soldier", "Pyro", "Demoman", "Heavy", "Engineer", "Medic", "Sniper", "Spy", "All classes", "Custom"];
         const int Cell = 64;
 
-        readonly List<WeaponInfo> weapons = [];
         readonly List<CrosshairInfo> crosshairs = [];
-        readonly Dictionary<string, Assignment> assignments = new(StringComparer.OrdinalIgnoreCase);
+        readonly Loadout loadout;
         readonly Dictionary<string, Image> thumbs = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, TfButton> classTabs = [];
         readonly Profile profile;
@@ -51,7 +42,7 @@ namespace TF2Crosshairs
         readonly TextBox filterBox = new() { Dock = DockStyle.Fill, PlaceholderText = "Search", Margin = new Padding(8, 5, 8, 0) };
         readonly Gallery gallery = new() { Dock = DockStyle.Fill };
         readonly PreviewPanel preview = new() { Dock = DockStyle.Fill };
-        readonly TfSlider sizeSlider = new() { Dock = DockStyle.Fill, Value = 64 };
+        readonly TfSlider sizeSlider = new() { Dock = DockStyle.Fill, Minimum = 8, Maximum = 512, Value = 64 }; // same range as sizeBox
         readonly NumericUpDown sizeBox = new() { Minimum = 8, Maximum = 512, Value = 64, Width = 64 };
         readonly TfComboBox explosionBox = new() { Dock = DockStyle.Fill };
         readonly TfComboBox zoomBox = new() { Width = 60 };
@@ -81,8 +72,8 @@ namespace TF2Crosshairs
             MinimumSize = new Size(S(1000), S(640));
 
             profile = SafeLoadProfile();
-            LoadWeapons();
-            currentClass = weapons.Select(w => w.Group).OrderBy(GroupRank).First();
+            loadout = new Loadout(WeaponInfo.LoadBundled(), name => FindCrosshair(name) != null);
+            currentClass = loadout.Weapons.Select(w => w.Group).OrderBy(GroupRank).First();
             BuildLayout();
             LoadBundledCrosshairs();
             LoadCustomCrosshairs();
@@ -90,6 +81,12 @@ namespace TF2Crosshairs
             RestoreState();
             PopulateWeapons();
             ApplyTheme(Theme.ForTeam(profile.Team));
+            loadout.Changed += (s, e) =>
+            {
+                RefreshRows();
+                UpdateStatusCount();
+                SaveProfile();
+            };
             Shown += (s, e) =>
             {
                 Theme.ApplyNative(this, Theme.Current); // the child controls have their handles by now
@@ -189,7 +186,7 @@ namespace TF2Crosshairs
         /// <summary>One tab per class, each counting the weapons that have a crosshair.</summary>
         Control BuildClassTabs()
         {
-            var groups = weapons.Select(w => w.Group).Distinct().OrderBy(GroupRank).ToList();
+            var groups = loadout.Weapons.Select(w => w.Group).Distinct().OrderBy(GroupRank).ToList();
             var tabs = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = groups.Count, RowCount = 1, Margin = new Padding(0, 0, 0, S(6)) };
             AddColumns(tabs, groups.Select(g => SizeType.Percent).ToArray());
             for (int i = 0; i < groups.Count; i++)
@@ -348,21 +345,6 @@ namespace TF2Crosshairs
 
         // ------------------------------------------------------------------ data
 
-        void LoadWeapons()
-        {
-            foreach (var parts in Assets.TsvRows(Assets.Text("weapons.tsv")))
-            {
-                if (parts.Length < 3 || !Assets.HasScript(parts[1])) continue;
-                weapons.Add(new WeaponInfo
-                {
-                    Group = parts[0],
-                    Script = parts[1],
-                    Names = parts[2],
-                    Explosive = Packager.IsExplosive(Assets.Script(parts[1]))
-                });
-            }
-        }
-
         void LoadBundledCrosshairs()
         {
             var packs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -441,13 +423,7 @@ namespace TF2Crosshairs
                 string manifest = Packager.ManifestPath(Tf2Locator.CustomFolder(tfFolder));
                 try { if (File.Exists(manifest)) source = Packager.ParseManifest(File.ReadAllText(manifest)); } catch { }
             }
-            foreach (var a in source)
-            {
-                var w = weapons.FirstOrDefault(x => x.Script.Equals(a.Script, StringComparison.OrdinalIgnoreCase));
-                if (w == null || FindCrosshair(a.Crosshair) == null) continue;
-                if (!w.Explosive) a.Explosion = "";
-                assignments[a.Script] = a.Clone();
-            }
+            loadout.Restore(source);
             UpdateStatusCount();
         }
 
@@ -455,6 +431,7 @@ namespace TF2Crosshairs
 
         void PopulateGallery() => WithoutEvents(() =>
         {
+            var old = thumbs.Values.ToList();
             thumbs.Clear();
 
             // keep the catalog's pack order, custom crosshairs first
@@ -463,9 +440,11 @@ namespace TF2Crosshairs
             {
                 var thumb = MakeThumb(c.Image, Cell);
                 thumbs[c.Name] = thumb;
-                items.Add(new GalleryItem { Name = c.Name, Group = c.Pack, Image = thumb, Tag = c });
+                items.Add(new GalleryItem { Name = c.Name, Group = c.Pack, Image = thumb, ToolTip = c.Name + " (" + c.Image.Width + "x" + c.Image.Height + ")", Tag = c });
             }
             gallery.SetItems(items);
+            RefreshRows(); // the weapon cards show the old thumbnails until they are refilled
+            foreach (var image in old) image.Dispose();
         });
 
         static Bitmap MakeThumb(Bitmap src, int cell)
@@ -505,7 +484,7 @@ namespace TF2Crosshairs
                 w.Script.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 w.Group.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
-            var rows = weapons.Where(Matches).Select(MakeCard).ToList();
+            var rows = loadout.Weapons.Where(Matches).Select(MakeCard).ToList();
             rows.ForEach(FillCard);
             cards.SetItems(rows);
             classLabel.Text = filter.Length > 0 ? "SEARCH" : currentClass == "All classes" ? "ALL" : currentClass.ToUpperInvariant();
@@ -517,12 +496,10 @@ namespace TF2Crosshairs
         {
             foreach (var (group, tab) in classTabs)
             {
-                var list = weapons.Where(w => w.Group == group).ToList();
-                tab.SubText = list.Count(HasCrosshair) + " of " + list.Count + " set";
+                var list = loadout.Weapons.Where(w => w.Group == group).ToList();
+                tab.SubText = list.Count(w => loadout.For(w) != null) + " of " + list.Count + " set";
             }
         }
-
-        bool HasCrosshair(WeaponInfo w) => assignments.TryGetValue(w.Script, out var a) && FindCrosshair(a.Crosshair) != null;
 
         static int GroupRank(string g)
         {
@@ -530,16 +507,14 @@ namespace TF2Crosshairs
             return i < 0 ? 50 : i;
         }
 
-        /// <summary>The names column splits at top-level commas: the first name heads the card, the rest go under it.</summary>
+        /// <summary>The first name heads the card and the other names go under it.</summary>
         static WeaponCard MakeCard(WeaponInfo w)
         {
-            var names = Regex.Split(w.Names, @",\s*(?![^()]*\))");
-            var title = Regex.Match(names[0], @"^(.*?)\s*\((.*)\)$");
-            string? note = title.Success ? title.Groups[2].Value : null;
+            var others = w.OtherNames.ToList();
             return new WeaponCard
             {
-                Title = title.Success ? title.Groups[1].Value : names[0],
-                Also = names.Length > 1 ? "Also " + string.Join(", ", names.Skip(1)) : note ?? "Only this weapon",
+                Title = w.Title,
+                Also = others.Count > 0 ? "Also " + string.Join(", ", others) : w.Note ?? "Only this weapon",
                 ToolTip = w.Names + "\n(" + w.Script + ".txt)",
                 Tag = w,
             };
@@ -548,9 +523,9 @@ namespace TF2Crosshairs
         void FillCard(WeaponCard card)
         {
             if (card.Tag is not WeaponInfo w) return;
-            var a = HasCrosshair(w) ? assignments[w.Script] : null;
+            var a = loadout.For(w);
             card.Thumb = a != null ? thumbs.GetValueOrDefault(a.Crosshair) : null;
-            string explosion = w.Explosive && a is { Explosion.Length: > 0 } ? ", " + ExplosionEffects.Label(a.Explosion).Replace(" (no smoke)", "") : "";
+            string explosion = a is { Explosion.Length: > 0 } ? ", " + ExplosionEffects.Label(a.Explosion).Replace(" (no smoke)", "") : "";
             card.Info = a != null ? a.Crosshair + ", " + a.Size + " px" + explosion : "Stock crosshair";
         }
 
@@ -592,11 +567,11 @@ namespace TF2Crosshairs
                 explosionBox.Enabled = sel.Any(w => w.Explosive);
                 var first = sel.FirstOrDefault();
                 if (first == null) return;
-                if (assignments.TryGetValue(first.Script, out var a) && FindCrosshair(a.Crosshair) != null)
+                if (loadout.For(first) is { } a)
                 {
                     gallery.Select(a.Crosshair);
                     SetSize(a.Size);
-                    SetExplosionKey(first.Explosive ? a.Explosion : "");
+                    SetExplosionKey(a.Explosion);
                 }
                 else
                 {
@@ -612,17 +587,11 @@ namespace TF2Crosshairs
             if (updatingUi) return;
             if (SelectedCrosshair() is { } c)
             {
-                WithoutEvents(() =>
-                {
-                    var first = SelectedWeapons().FirstOrDefault();
-                    SetSize(first != null && assignments.TryGetValue(first.Script, out var a) && a.Crosshair.Equals(c.Name, StringComparison.OrdinalIgnoreCase)
-                        ? a.Size : c.Image.Width);
-                });
-                if (cards.SelectedItems.Count > 0)
-                {
-                    foreach (var w in SelectedWeapons()) Assign(w, c);
-                    AssignmentsChanged();
-                }
+                var sel = SelectedWeapons();
+                // keep the size already set when re-picking a weapon's own crosshair; otherwise start at the texture's size
+                var current = sel.Count > 0 ? loadout.For(sel[0]) : null;
+                WithoutEvents(() => SetSize(current != null && current.Crosshair.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? current.Size : c.Image.Width));
+                if (sel.Count > 0) loadout.Assign(sel, c.Name, (int)sizeBox.Value, SelectedExplosionKey);
             }
             UpdatePreview();
         }
@@ -630,23 +599,14 @@ namespace TF2Crosshairs
         void OnSizeChanged()
         {
             if (updatingUi) return;
-            EditSelectedAssignments(w => true, a => a.Size = (int)sizeBox.Value);
+            loadout.SetSize(SelectedWeapons(), (int)sizeBox.Value);
             UpdatePreview();
         }
 
         void OnExplosionChanged()
         {
             if (updatingUi) return;
-            EditSelectedAssignments(w => w.Explosive, a => a.Explosion = SelectedExplosionKey);
-        }
-
-        /// <summary>Applies a settings change to the selected weapons that already have a crosshair.</summary>
-        void EditSelectedAssignments(Func<WeaponInfo, bool> applies, Action<Assignment> edit)
-        {
-            bool changed = false;
-            foreach (var w in SelectedWeapons())
-                if (applies(w) && assignments.TryGetValue(w.Script, out var a)) { edit(a); changed = true; }
-            if (changed) { RefreshRows(); SaveProfile(); }
+            loadout.SetExplosion(SelectedWeapons(), SelectedExplosionKey);
         }
 
         void UpdatePreview()
@@ -657,40 +617,14 @@ namespace TF2Crosshairs
             preview.Invalidate();
 
             var sel = SelectedWeapons();
-            string who = sel.Count == 1 ? Short(sel[0].Names) : sel.Count + " weapons";
+            string who = sel.Count == 1 ? sel[0].Title : sel.Count + " weapons";
             selectedLabel.Text =
                 sel.Count == 0 ? (c != null ? c.Name + "  (" + c.Image.Width + "x" + c.Image.Height + ")\nSelect weapons on the left to assign it." : "Select a weapon on the left.")
                 : c == null ? who + ": stock crosshair\nClick a crosshair to assign it."
                 : who + " → " + c.Name;
         }
 
-        static string Short(string names)
-        {
-            int i = names.IndexOf(',');
-            return i > 0 ? names[..i] : names;
-        }
-
         // ------------------------------------------------------------------ assignment actions
-
-        /// <summary>After assignments were added, changed or removed: redraw the rows, update the count and autosave.</summary>
-        void AssignmentsChanged()
-        {
-            RefreshRows();
-            UpdateStatusCount();
-            SaveProfile();
-        }
-
-        void Assign(WeaponInfo w, CrosshairInfo c)
-        {
-            if (!assignments.TryGetValue(w.Script, out var a))
-            {
-                a = new Assignment { Script = w.Script };
-                assignments[w.Script] = a;
-            }
-            a.Crosshair = c.Name;
-            a.Size = (int)sizeBox.Value;
-            a.Explosion = w.Explosive ? SelectedExplosionKey : "";
-        }
 
         void ApplyToAll()
         {
@@ -700,35 +634,15 @@ namespace TF2Crosshairs
                 Notify("Click a crosshair first, then use this button to give it to every weapon.", MessageBoxIcon.Information);
                 return;
             }
-            foreach (var w in weapons) Assign(w, c);
-            AssignmentsChanged();
-            SetStatus("Assigned " + c.Name + " to all " + weapons.Count + " weapons.");
+            loadout.Assign(loadout.Weapons, c.Name, (int)sizeBox.Value, SelectedExplosionKey);
+            SetStatus("Assigned " + c.Name + " to all " + loadout.Weapons.Count + " weapons.");
         }
 
-        /// <summary>Gives every weapon an outlined copy of its own stock crosshair; weapons that draw none (PDAs, sapper, lunchboxes) go back to stock.</summary>
         void ApplyStockOutlinePreset()
         {
-            int set = 0, missing = 0;
-            foreach (var w in weapons)
-            {
-                if (!Assets.HasScript(w.Script) || !StockOutlinePreset.TryGet(Assets.Script(w.Script), out var name, out int size))
-                {
-                    assignments.Remove(w.Script);
-                    continue;
-                }
-                if (FindCrosshair(name) == null) { missing++; continue; }
-                if (!assignments.TryGetValue(w.Script, out var a))
-                {
-                    a = new Assignment { Script = w.Script };
-                    assignments[w.Script] = a;
-                }
-                a.Crosshair = name;
-                a.Size = size;
-                set++;
-            }
+            var (set, missing) = loadout.ApplyStockPreset();
             WithoutEvents(() => gallery.Select(null));
             UpdatePreview();
-            AssignmentsChanged();
             SetStatus("Stock-look preset: " + set + " weapons now use an outlined copy of their stock crosshair." +
                       (missing > 0 ? " " + missing + " skipped because their texture is missing." : ""));
         }
@@ -737,24 +651,23 @@ namespace TF2Crosshairs
         {
             var sel = SelectedWeapons();
             if (sel.Count == 0) return;
-            foreach (var w in sel) assignments.Remove(w.Script);
-            AfterReset();
+            loadout.Reset(sel);
+            ClearPickers();
         }
 
         void ClearAll()
         {
-            if (assignments.Count == 0) return;
+            if (loadout.Count == 0) return;
             if (MessageBox.Show(this, "Reset every weapon to its stock crosshair?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            assignments.Clear();
-            AfterReset();
+            loadout.ResetAll();
+            ClearPickers();
         }
 
-        /// <summary>After weapons went back to stock: clear the crosshair and explosion pickers, then refresh and autosave.</summary>
-        void AfterReset()
+        /// <summary>After weapons went back to stock: clear the crosshair and explosion pickers.</summary>
+        void ClearPickers()
         {
             WithoutEvents(() => { gallery.Select(null); SetExplosionKey(""); });
             UpdatePreview();
-            AssignmentsChanged();
         }
 
         void AddCustomCrosshairs()
@@ -769,7 +682,6 @@ namespace TF2Crosshairs
                 catch (Exception ex) { errors.Add(Path.GetFileName(path) + ": " + ex.Message); }
             }
             PopulateGallery();
-            RefreshRows();
             SaveProfile();
             if (last != null)
             {
@@ -798,7 +710,7 @@ namespace TF2Crosshairs
 
         SortedDictionary<string, byte[]>? BuildFiles()
         {
-            var list = assignments.Values.Where(a => FindCrosshair(a.Crosshair) != null).ToList();
+            var list = loadout.Assignments;
             if (list.Count == 0)
             {
                 Notify("Assign a crosshair to at least one weapon first.", MessageBoxIcon.Information);
@@ -840,7 +752,7 @@ namespace TF2Crosshairs
                     "\n\nTry running this app as administrator, or use \"Save ZIP\" and extract it into tf\\custom yourself.", MessageBoxIcon.Error);
                 return;
             }
-            SetStatus("Installed crosshairs for " + WeaponCount(assignments.Count) + " into " + target + ". Restart TF2 if it is running.");
+            SetStatus("Installed crosshairs for " + WeaponCount(loadout.Count) + " into " + target + ". Restart TF2 if it is running.");
             CheckCrosshairCvar();
         }
 
@@ -1003,7 +915,7 @@ namespace TF2Crosshairs
             {
                 profile.TfFolder = tfFolder;
                 profile.Assignments.Clear();
-                profile.Assignments.AddRange(assignments.Values.OrderBy(a => a.Script, StringComparer.OrdinalIgnoreCase).Select(a => a.Clone()));
+                profile.Assignments.AddRange(loadout.Assignments);
                 profile.Save(Profile.DefaultPath);
             }
             catch
@@ -1013,7 +925,7 @@ namespace TF2Crosshairs
         }
 
         void UpdateStatusCount() =>
-            SetStatus(assignments.Count == 0 ? "No weapons assigned yet." : WeaponCount(assignments.Count) + " assigned.");
+            SetStatus(loadout.Count == 0 ? "No weapons assigned yet." : WeaponCount(loadout.Count) + " assigned.");
 
         static string WeaponCount(int n) => n + " weapon" + (n == 1 ? "" : "s");
 
