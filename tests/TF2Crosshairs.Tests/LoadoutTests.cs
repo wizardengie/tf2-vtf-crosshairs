@@ -21,13 +21,101 @@ public class LoadoutTests
         new() { Script = script, Crosshair = crosshair, Size = size, Explosion = explosion };
 
     [Fact]
-    public void Starts_with_only_saved_assignments_whose_weapon_and_crosshair_exist()
+    public void Starts_with_only_saved_assignments_whose_weapon_exists()
     {
-        var loadout = Make([Saved("scattergun", "dot"), Saved("not_in_catalogue", "dot"), Saved("minigun", "deleted_custom_crosshair")]);
+        var loadout = Make([Saved("scattergun", "dot"), Saved("not_in_catalogue", "dot")]);
 
         Assert.Equal(1, loadout.Count);
         Assert.Equal("dot", loadout.For(Scattergun)?.Crosshair);
-        Assert.Null(loadout.For(Minigun));
+    }
+
+    [Fact]
+    public void A_saved_assignment_whose_crosshair_is_missing_is_kept_but_not_ready()
+    {
+        var waiting = Saved("rocketlauncher", "my_custom", 40, "sapper");
+        var loadout = Make([Saved("scattergun", "dot"), waiting]);
+
+        Assert.Equal(2, loadout.Count);
+        Assert.Equal(waiting, loadout.For(RocketLauncher));
+        Assert.True(loadout.IsMissing(waiting));
+        Assert.Contains(waiting, loadout.Assignments);
+        Assert.Equal([Saved("scattergun", "dot")], loadout.Ready);
+    }
+
+    [Fact]
+    public void A_missing_crosshair_that_comes_back_makes_its_assignments_ready_again()
+    {
+        var known = new HashSet<string> { "dot" };
+        var waiting = Saved("minigun", "my_custom", 40);
+        var loadout = new Loadout([Scattergun, Minigun], known.Contains, [waiting]);
+        Assert.Empty(loadout.Ready);
+
+        loadout.Assign([Scattergun], "dot", 64, ""); // editing something else must not drop it
+        known.Add("my_custom");
+
+        Assert.False(loadout.IsMissing(waiting));
+        Assert.Equal([waiting, Saved("scattergun", "dot")], loadout.Ready);
+    }
+
+    [Fact]
+    public void Restore_adds_saved_assignments_under_the_same_rules()
+    {
+        var loadout = Make();
+        int changes = 0;
+        loadout.Changed += (s, e) => changes++;
+
+        loadout.Restore([Saved("not_in_catalogue", "dot")]);
+        Assert.Equal((0, 0), (loadout.Count, changes));
+
+        loadout.Restore([Saved("scattergun", "dot", explosion: "sapper"), Saved("not_in_catalogue", "dot")]);
+        Assert.Equal([Saved("scattergun", "dot")], loadout.Assignments);
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public void A_weapon_with_a_missing_crosshair_can_get_another_one_or_go_back_to_stock()
+    {
+        var loadout = Make([Saved("rocketlauncher", "my_custom", 40, "sapper"), Saved("minigun", "my_custom")]);
+
+        loadout.Pick([RocketLauncher], "circle", 64, "");
+        loadout.Reset([Minigun]);
+
+        Assert.Equal([Saved("rocketlauncher", "circle", 64, "sapper")], loadout.Assignments);
+        Assert.Equal(loadout.Assignments, loadout.Ready);
+    }
+
+    [Fact]
+    public void Pick_keeps_the_size_of_weapons_that_already_use_the_crosshair()
+    {
+        // The first weapon uses another crosshair, so its size (or the texture's) must not reach the Minigun.
+        var loadout = Make([Saved("scattergun", "circle", 100), Saved("minigun", "DOT", 40)]);
+        int changes = 0;
+        loadout.Changed += (s, e) => changes++;
+
+        loadout.Pick([Scattergun, Minigun, RocketLauncher], "dot", 64, "muzzle");
+
+        Assert.Equal(Saved("scattergun", "dot", 64), loadout.For(Scattergun));               // new crosshair: starts at the texture's size
+        Assert.Equal(Saved("minigun", "dot", 40), loadout.For(Minigun));                     // same crosshair: keeps its own
+        Assert.Equal(Saved("rocketlauncher", "dot", 64, "muzzle"), loadout.For(RocketLauncher)); // first crosshair
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public void Pick_does_not_spread_the_first_weapons_size()
+    {
+        var loadout = Make([Saved("scattergun", "dot", 100), Saved("minigun", "dot", 40)]);
+
+        loadout.Pick([Scattergun, Minigun, RocketLauncher], "dot", 64, "");
+
+        Assert.Equal([40, 64, 100], loadout.Assignments.Select(a => a.Size)); // minigun, rocketlauncher, scattergun
+    }
+
+    [Fact]
+    public void Pick_refuses_a_crosshair_that_does_not_exist()
+    {
+        var loadout = Make([Saved("minigun", "my_custom", 40)]);
+        Assert.Throws<ArgumentException>(() => loadout.Pick([Scattergun], "my_custom", 64, ""));
+        Assert.Null(loadout.For(Scattergun));
     }
 
     [Fact]

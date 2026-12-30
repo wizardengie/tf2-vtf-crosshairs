@@ -53,12 +53,13 @@ namespace TF2Crosshairs
 
     /// <summary>
     /// The loadout being built: which weapon scripts get which crosshair, at what size, with which explosion.
-    /// It keeps two rules so callers never check them again: every assignment names a weapon in the catalogue
-    /// and a crosshair that exists, and only explosive weapons carry an explosion effect.
+    /// It keeps two rules so callers never check them again: every assignment names a weapon in the catalogue,
+    /// and only explosive weapons carry an explosion effect.
     /// </summary>
     /// <remarks>
-    /// Crosshairs are only ever added during a session, never removed (see <see cref="CrosshairLibrary"/>), so
-    /// checking a crosshair when it is assigned or loaded is enough.
+    /// A saved assignment can name a crosshair that is missing for now, because its .vtf could not be read. It is
+    /// kept, so saving the profile does not lose it, but it is not
+    /// <see cref="Ready"/>. It becomes ready as soon as a crosshair with that name is imported.
     /// </remarks>
     sealed class Loadout
     {
@@ -66,17 +67,31 @@ namespace TF2Crosshairs
         readonly Func<string, bool> crosshairExists;
         readonly Dictionary<string, Assignment> byScript = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>Starts from saved assignments, dropping those whose weapon or crosshair is gone.</summary>
+        /// <summary>Starts from saved assignments, dropping those whose weapon is not in the catalogue.</summary>
         public Loadout(IReadOnlyList<WeaponInfo> weapons, Func<string, bool> crosshairExists, IEnumerable<Assignment> saved)
         {
             this.weapons = weapons;
             this.crosshairExists = crosshairExists;
+            Take(saved);
+        }
+
+        /// <summary>Adds saved assignments later on, under the same rules as at the start.</summary>
+        public void Restore(IEnumerable<Assignment> saved)
+        {
+            if (Take(saved)) Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        bool Take(IEnumerable<Assignment> saved)
+        {
+            bool any = false;
             foreach (var a in saved)
             {
                 var weapon = weapons.FirstOrDefault(w => w.Script.Equals(a.Script, StringComparison.OrdinalIgnoreCase));
-                if (weapon == null || !crosshairExists(a.Crosshair)) continue;
+                if (weapon == null) continue;
                 byScript[weapon.Script] = weapon.Explosive ? a : a with { Explosion = "" };
+                any = true;
             }
+            return any;
         }
 
         public IReadOnlyList<WeaponInfo> Weapons => weapons;
@@ -86,8 +101,14 @@ namespace TF2Crosshairs
 
         public int Count => byScript.Count;
 
-        /// <summary>Every assignment, ordered by script.</summary>
+        /// <summary>Every assignment, ordered by script. This is what the profile keeps.</summary>
         public List<Assignment> Assignments => [.. byScript.Values.OrderBy(a => a.Script, StringComparer.OrdinalIgnoreCase)];
+
+        /// <summary>The assignments whose crosshair is there, ordered by script. This is what goes into a package.</summary>
+        public List<Assignment> Ready => Assignments.FindAll(a => !IsMissing(a));
+
+        /// <summary>True while the assignment's crosshair is missing, so it cannot be shown or packaged.</summary>
+        public bool IsMissing(Assignment a) => !crosshairExists(a.Crosshair);
 
         /// <summary>The weapon's assignment, or null while it keeps its stock crosshair.</summary>
         public Assignment? For(WeaponInfo weapon) => byScript.GetValueOrDefault(weapon.Script);
@@ -97,13 +118,24 @@ namespace TF2Crosshairs
         /// (it changes only through <see cref="SetExplosion"/>); explosive weapons getting their first crosshair
         /// start with <paramref name="explosionForNew"/>.
         /// </summary>
-        public void Assign(IEnumerable<WeaponInfo> targets, string crosshair, int size, string explosionForNew)
+        public void Assign(IEnumerable<WeaponInfo> targets, string crosshair, int size, string explosionForNew) =>
+            Assign(targets, crosshair, _ => size, explosionForNew);
+
+        /// <summary>
+        /// Gives the weapons this crosshair, each at its own size: a weapon that already uses it keeps the size it
+        /// has, the others start at <paramref name="startSize"/>. Explosions follow the same rule as in
+        /// <see cref="Assign(IEnumerable{WeaponInfo}, string, int, string)"/>.
+        /// </summary>
+        public void Pick(IEnumerable<WeaponInfo> targets, string crosshair, int startSize, string explosionForNew) =>
+            Assign(targets, crosshair, a => a.Crosshair.Equals(crosshair, StringComparison.OrdinalIgnoreCase) ? a.Size : startSize, explosionForNew);
+
+        void Assign(IEnumerable<WeaponInfo> targets, string crosshair, Func<Assignment, int> sizeFor, string explosionForNew)
         {
             if (!crosshairExists(crosshair)) throw new ArgumentException("Unknown crosshair: " + crosshair, nameof(crosshair));
             foreach (var w in targets)
             {
                 var start = For(w) ?? new Assignment { Script = w.Script, Explosion = w.Explosive ? explosionForNew : "" };
-                byScript[w.Script] = start with { Crosshair = crosshair, Size = size };
+                byScript[w.Script] = start with { Crosshair = crosshair, Size = sizeFor(start) };
             }
             Changed?.Invoke(this, EventArgs.Empty);
         }

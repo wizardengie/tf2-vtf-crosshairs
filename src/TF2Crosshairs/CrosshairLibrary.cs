@@ -13,18 +13,28 @@ namespace TF2Crosshairs
         public string Pack = "";
         public byte[] Vtf = [];
         public Bitmap Image = null!;
-        public string? SourcePath;   // set for crosshairs the user imported
+        public string? SourcePath;   // where the user imported it from; null for bundled crosshairs
     }
 
     /// <summary>
     /// The crosshairs the player can pick: the bundled ones in catalogue order, then the imported ones.
-    /// Crosshairs are added or have their texture replaced, never removed; <see cref="Loadout"/> relies on that.
+    /// Crosshairs are added or have their texture replaced, never removed.
     /// </summary>
+    /// <remarks>
+    /// Every imported .vtf is copied into a folder of the app's own, and that copy is what later starts read. So the
+    /// user can move or delete the original, and installing can clear the TF2 folder without losing a texture.
+    /// </remarks>
     sealed class CrosshairLibrary
     {
         const string CustomPack = "Custom";
+        static readonly Regex UnsafeInName = new("[^A-Za-z0-9_\\-]");
 
         readonly List<CrosshairInfo> items = [];
+        readonly string copiesFolder;
+
+        CrosshairLibrary(string copiesFolder) => this.copiesFolder = copiesFolder;
+
+        string CopyOf(string name) => Path.Combine(copiesFolder, name + ".vtf");
 
         public IReadOnlyList<CrosshairInfo> Items => items;
 
@@ -34,9 +44,10 @@ namespace TF2Crosshairs
         public bool Contains(string name) => Find(name) != null;
 
         /// <summary>The crosshairs embedded in the exe, in the order and packs crosshairs.tsv gives, then any it does not list.</summary>
-        public static CrosshairLibrary LoadBundled()
+        /// <param name="copiesFolder">Where the library keeps its copies of imported crosshairs.</param>
+        public static CrosshairLibrary LoadBundled(string copiesFolder)
         {
-            var library = new CrosshairLibrary();
+            var library = new CrosshairLibrary(copiesFolder);
             var packs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var order = new List<string>();
             foreach (var parts in Assets.TsvRows(Assets.Text("crosshairs.tsv")))
@@ -63,40 +74,103 @@ namespace TF2Crosshairs
             return library;
         }
 
-        /// <summary>Reloads crosshairs imported in an earlier session; returns the names that could not be read.</summary>
-        public List<string> LoadImported(IEnumerable<KeyValuePair<string, string>> saved)
+        /// <summary>
+        /// Reloads crosshairs imported in an earlier session; returns the names that could not be read. The app's copy
+        /// counts once the entry is marked as copied. Before that the original file does, as in versions up to 1.4.1.
+        /// What is left is the texture the last install put into TF2. Whatever was read becomes the copy.
+        /// </summary>
+        /// <param name="installedVtf">Gives the path an installed crosshair has in the TF2 folder, if that is known.</param>
+        public List<string> LoadImported(IEnumerable<CustomCrosshair> saved, Func<string, string>? installedVtf = null)
         {
             var missing = new List<string>();
-            foreach (var (name, path) in saved)
+            foreach (var custom in saved)
             {
+                string name = custom.Name;
+                if (name.Length == 0 || UnsafeInName.IsMatch(name)) // never written by the app, and it becomes a file name here
+                {
+                    missing.Add(name);
+                    continue;
+                }
+                string copy = CopyOf(name);
+                List<string> places = custom.Copied ? [copy, custom.Path] : [custom.Path, copy];
+                if (installedVtf != null) places.Add(installedVtf(name));
+                string? found = places.Find(file => TryLoad(name, file, custom.Path));
+                if (found == null)
+                {
+                    missing.Add(name);
+                    continue;
+                }
                 try
                 {
-                    var bytes = File.ReadAllBytes(path);
-                    AddOrReplace(name, bytes, Vtf.Decode(bytes), path);
+                    if (found != copy) KeepCopy(name, Find(name)!.Vtf);
+                    custom.Copied = true;
                 }
                 catch (Exception)
                 {
-                    missing.Add(name);
+                    // it is loaded; the next start tries to copy it again
                 }
             }
             return missing;
         }
 
+        bool TryLoad(string name, string file, string importedFrom)
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(file);
+                AddOrReplace(name, bytes, Vtf.Decode(bytes), importedFrom);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        void KeepCopy(string name, byte[] vtf)
+        {
+            Directory.CreateDirectory(copiesFolder);
+            string copy = CopyOf(name), unfinished = copy + ".new";
+            try
+            {
+                File.WriteAllBytes(unfinished, vtf);
+                File.Move(unfinished, copy, overwrite: true); // so a failed write leaves an earlier copy whole
+            }
+            catch
+            {
+                try { File.Delete(unfinished); } catch { /* the first error is the one to report */ }
+                throw;
+            }
+        }
+
         /// <summary>
         /// Loads one .vtf as a custom crosshair and returns the name it got: the file name made safe for a material
-        /// path, with "_custom" added when a bundled crosshair already has that name. Importing a file with the name
-        /// of an earlier import replaces that one's texture.
+        /// path, with "_custom" added when a bundled crosshair already has that name. Importing a file with the same
+        /// file name as an earlier import replaces that one's texture; a different file gets a number. Throws, with nothing added, when the file is not a
+        /// readable .vtf or the app's copy cannot be written.
         /// </summary>
         public string Import(string path)
         {
             var bytes = File.ReadAllBytes(path);
             var image = Vtf.Decode(bytes);
-            string name = Regex.Replace(Path.GetFileNameWithoutExtension(path), "[^A-Za-z0-9_\\-]", "_");
-            if (name.Length == 0) name = "custom";
-            if (Find(name) is { SourcePath: null }) name += "_custom";
+            string name = NameFor(path);
+            KeepCopy(name, bytes);
             AddOrReplace(name, bytes, image, path);
             return name;
         }
+
+        string NameFor(string path)
+        {
+            string safe = UnsafeInName.Replace(Path.GetFileNameWithoutExtension(path), "_");
+            if (safe.Length == 0) safe = "custom";
+            if (Find(safe) is { SourcePath: null }) safe += "_custom";
+            string name = safe;
+            for (int n = 2; Find(name) is { } taken && !SameFileName(taken.SourcePath, path); n++) name = safe + "_" + n;
+            return name;
+        }
+
+        static bool SameFileName(string? a, string b) =>
+            string.Equals(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase);
 
         void AddOrReplace(string name, byte[] vtf, Bitmap image, string sourcePath)
         {

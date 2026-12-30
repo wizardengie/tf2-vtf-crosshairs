@@ -54,14 +54,22 @@ namespace TF2Crosshairs
             ClientSize = new Size(Math.Min(S(1300), screen.Width), Math.Min(S(760), screen.Height - S(40)));
             MinimumSize = new Size(S(1000), S(640));
 
-            profile = SafeLoadProfile();
-            library = CrosshairLibrary.LoadBundled();
-            var unreadable = library.LoadImported(profile.CustomCrosshairs);
+            profile = Profile.LoadOrStartEmpty(Profile.DefaultPath);
             tfFolder = Tf2Locator.NormalizeTfFolder(profile.TfFolder) ?? Tf2Locator.FindTfFolder();
+            library = CrosshairLibrary.LoadBundled(Profile.CustomCrosshairFolder);
+            // without assignments that the user removed on purpose, start from what is installed in TF2
+            var installed = profile.Emptied || profile.Assignments.Count > 0 ? null : InstalledAssignments();
+            if (installed != null) AddInstalledCustomCrosshairs(installed);
+            int copiedBefore = profile.CustomCrosshairs.Count(c => c.Copied);
+            var unreadable = library.LoadImported(profile.CustomCrosshairs, tfFolder == null ? null : InstalledVtf);
             Tf2Fonts.Load(tfFolder);
-            loadout = new Loadout(WeaponInfo.LoadBundled(), library.Contains, SavedAssignments());
+            loadout = new Loadout(WeaponInfo.LoadBundled(), library.Contains, installed ?? profile.Assignments);
+            // keep what came from the TF2 folder or was copied, unless the user's own setup may be readable again next time
+            bool restored = installed != null && !profile.Unreadable;
+            if (restored || (!profile.Unreadable && profile.CustomCrosshairs.Count(c => c.Copied) != copiedBefore)) SaveProfile();
             loadout.Changed += (s, e) =>
             {
+                profile.Emptied = loadout.Count == 0;
                 RefreshRows();
                 UpdateStatusCount();
                 SaveProfile();
@@ -74,17 +82,28 @@ namespace TF2Crosshairs
             PopulateWeapons();
             ApplyTheme(Theme.ForTeam(profile.Team));
             UpdateStatusCount();
-            if (unreadable.Count > 0) SetStatus("Could not reload custom crosshair(s): " + string.Join(", ", unreadable));
+            string warning =
+                profile.Unreadable ? "Could not read your saved setup, so this is " + (loadout.Count > 0 ? "what is installed in TF2" : "an empty one") + ". The old file is kept."
+                : unreadable.Count > 0 ? "Could not reload custom crosshair(s): " + string.Join(", ", unreadable) + "." +
+                    (MissingCount > 0 ? " Weapons using them stay assigned; add the .vtf again to get them back." : "")
+                : "";
+            if (warning.Length > 0) SetStatus(warning);
             Shown += (s, e) =>
             {
                 Theme.ApplyNative(this, Theme.Current); // the child controls have their handles by now
                 cards.SelectFirst();
                 cards.Focus();
-                if (updatedFrom != null) SetStatus("Updated to version " + Updater.CurrentVersion + ".");
+                if (updatedFrom != null) SetStatus(("Updated to version " + Updater.CurrentVersion + ". " + warning).TrimEnd());
                 Updater.ConfirmStarted(updatedFrom);
                 _ = updateBar.CheckAsync();
             };
-            FormClosing += (s, e) => SaveProfile();
+            FormClosing += (s, e) =>
+            {
+                // Every change saves itself, so only a failed save is left to do. Saving anyway could overwrite a file
+                // that was unreadable at the start, or what another open copy saved.
+                // After an update there is one more case: 1.4.1 saves its own, empty setup when it closes behind this window.
+                if (profile.SaveFailed || (restored && updatedFrom != null)) SaveProfile();
+            };
         }
 
         /// <summary>A size in 96 DPI pixels, scaled for this screen.</summary>
@@ -177,7 +196,7 @@ namespace TF2Crosshairs
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-            gallery.SelectionChanged += (s, e) => OnGallerySelectionChanged();
+            gallery.ItemClicked += (s, e) => OnCrosshairClicked();
             main.Controls.Add(BuildWeaponPanel(), 0, 0);
             main.Controls.Add(BuildCentrePanel(), 1, 0);
             main.Controls.Add(BuildGalleryPanel(), 2, 0);
@@ -239,7 +258,7 @@ namespace TF2Crosshairs
             explosionBox.Enabled = false;
             explosionBox.SelectedIndexChanged += (s, e) => OnExplosionChanged();
             zoomBox.Items.AddRange(["1x", "2x", "3x", "4x"]);
-            zoomBox.SelectedIndex = 1;
+            zoomBox.SelectedIndex = preview.Zoom - 1; // show the zoom the preview really starts at
             zoomBox.SelectedIndexChanged += (s, e) => { preview.Zoom = zoomBox.SelectedIndex + 1; preview.Invalidate(); };
             AddCells(pickRow, 0, Caption("Explosion"), explosionBox, Caption("Zoom", left: S(8)), zoomBox);
             settings.Controls.Add(pickRow, 0, 2);
@@ -308,14 +327,26 @@ namespace TF2Crosshairs
 
         // ------------------------------------------------------------------ data
 
-        /// <summary>The assignments to start from: the profile's, or when it has none, whatever this app last installed.</summary>
-        List<Assignment> SavedAssignments()
+        /// <summary>What this app last installed into TF2, or null when that is nothing or cannot be read.</summary>
+        List<Assignment>? InstalledAssignments()
         {
-            if (profile.Assignments.Count > 0 || tfFolder == null) return profile.Assignments;
+            if (tfFolder == null) return null;
             string manifest = Packager.ManifestPath(Tf2Locator.CustomFolder(tfFolder));
-            try { if (File.Exists(manifest)) return Packager.ParseManifest(File.ReadAllText(manifest)); } catch { }
-            return profile.Assignments;
+            try { return File.Exists(manifest) && Packager.ParseManifest(File.ReadAllText(manifest)) is { Count: > 0 } list ? list : null; }
+            catch { return null; }
         }
+
+        /// <summary>Lists the installed crosshairs that are neither bundled nor in the profile as custom ones, so they get loaded and copied too.</summary>
+        void AddInstalledCustomCrosshairs(List<Assignment> installed)
+        {
+            foreach (string name in installed.Select(a => a.Crosshair).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!library.Contains(name) && !profile.CustomCrosshairs.Exists(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    profile.CustomCrosshairs.Add(new(name, InstalledVtf(name), copied: true)); // a copy, if there is one, is the better source
+            }
+        }
+
+        string InstalledVtf(string crosshair) => Packager.InstalledVtf(Tf2Locator.CustomFolder(tfFolder!), crosshair);
 
         // ------------------------------------------------------------------ list population
 
@@ -416,7 +447,9 @@ namespace TF2Crosshairs
             var a = loadout.For(w);
             card.Thumb = a != null ? thumbs.GetValueOrDefault(a.Crosshair) : null;
             string explosion = a is { Explosion.Length: > 0 } ? ", " + ExplosionEffects.Label(a.Explosion).Replace(" (no smoke)", "") : "";
-            card.Info = a != null ? a.Crosshair + ", " + a.Size + " px" + explosion : "Stock crosshair";
+            card.Info = a == null ? "Stock crosshair"
+                : loadout.IsMissing(a) ? a.Crosshair + ": file missing"
+                : a.Crosshair + ", " + a.Size + " px" + explosion;
         }
 
         void RefreshRows()
@@ -439,6 +472,16 @@ namespace TF2Crosshairs
             explosionBox.SelectedIndex = Math.Max(0, Array.FindIndex(ExplosionEffects.Options, o => o.Key == key));
 
         void SetSize(int px) => sizeBox.Value = Math.Clamp(px, sizeBox.Minimum, sizeBox.Maximum);
+
+        /// <summary>The size a crosshair starts at: its texture's width, within what the size box allows.</summary>
+        int TextureSize(CrosshairInfo c) => (int)Math.Clamp(c.Image.Width, sizeBox.Minimum, sizeBox.Maximum);
+
+        /// <summary>The first selected weapon's assignment if it uses this crosshair, otherwise null.</summary>
+        Assignment? ShownAssignment(CrosshairInfo c) =>
+            SelectedWeapons().Select(loadout.For).FirstOrDefault() is { } a && a.Crosshair.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? a : null;
+
+        /// <summary>Shows the size the first selected weapon has with this crosshair, or else the size it would start at.</summary>
+        void ShowSizeFor(CrosshairInfo c, int startSize) => WithoutEvents(() => SetSize(ShownAssignment(c)?.Size ?? startSize));
 
         /// <summary>Runs a UI update without the change handlers reacting to it.</summary>
         void WithoutEvents(Action update)
@@ -465,16 +508,18 @@ namespace TF2Crosshairs
             UpdatePreview();
         }
 
-        /// <summary>Raised only when the user clicks a crosshair.</summary>
-        void OnGallerySelectionChanged()
+        /// <summary>
+        /// Gives the clicked crosshair to the selected weapons. It starts at its texture's size, or at the size shown
+        /// when the preview already had it: the user may have set that size just before clicking.
+        /// </summary>
+        void OnCrosshairClicked()
         {
             if (SelectedCrosshair() is { } c)
             {
                 var sel = SelectedWeapons();
-                // keep the size already set when re-picking a weapon's own crosshair; otherwise start at the texture's size
-                var current = sel.Count > 0 ? loadout.For(sel[0]) : null;
-                WithoutEvents(() => SetSize(current != null && current.Crosshair.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? current.Size : c.Image.Width));
-                if (sel.Count > 0) loadout.Assign(sel, c.Name, (int)sizeBox.Value, SelectedExplosionKey);
+                int startSize = ReferenceEquals(preview.Crosshair, c.Image) ? (int)sizeBox.Value : TextureSize(c);
+                if (sel.Count > 0) loadout.Pick(sel, c.Name, startSize, SelectedExplosionKey);
+                ShowSizeFor(c, startSize);
             }
             UpdatePreview();
         }
@@ -482,7 +527,11 @@ namespace TF2Crosshairs
         void OnSizeChanged()
         {
             if (updatingUi) return;
-            loadout.SetSize(SelectedWeapons(), (int)sizeBox.Value);
+            var targets = SelectedWeapons();
+            // a crosshair that was just added is only previewed: its size must not land on another one that a weapon still has
+            if (SelectedCrosshair() is { } c && ShownAssignment(c) == null)
+                targets = targets.FindAll(w => loadout.For(w) is { } a && a.Crosshair.Equals(c.Name, StringComparison.OrdinalIgnoreCase));
+            loadout.SetSize(targets, (int)sizeBox.Value);
             UpdatePreview();
         }
 
@@ -501,8 +550,10 @@ namespace TF2Crosshairs
 
             var sel = SelectedWeapons();
             string who = sel.Count == 1 ? sel[0].Title : sel.Count + " weapons";
+            var missing = c == null && sel.Count > 0 && loadout.For(sel[0]) is { } a && loadout.IsMissing(a) ? a : null;
             selectedLabel.Text =
-                sel.Count == 0 ? (c != null ? c.Name + "  (" + c.Image.Width + "x" + c.Image.Height + ")\nSelect weapons on the left to assign it." : "Select a weapon on the left.")
+                missing != null ? who + " → " + missing.Crosshair + " (file missing)\nAdd the .vtf again or click another crosshair." :
+                sel.Count == 0 ? (c != null ? c.Name + "  (" + c.Image.Width + "x" + c.Image.Height + ")\nSelect weapons on the left, then click the crosshair." : "Select a weapon on the left.")
                 : c == null ? who + ": stock crosshair\nClick a crosshair to assign it."
                 : who + " → " + c.Name;
         }
@@ -525,7 +576,7 @@ namespace TF2Crosshairs
         {
             var (set, missing) = loadout.ApplyStockPreset();
             gallery.Select(null);
-            UpdatePreview();
+            OnWeaponSelectionChanged(); // show what the selected weapon has now
             SetStatus("Stock-look preset: " + set + " weapons now use an outlined copy of their stock crosshair." +
                       (missing > 0 ? " " + missing + " skipped because their texture is missing." : ""));
         }
@@ -565,17 +616,19 @@ namespace TF2Crosshairs
                 try
                 {
                     string name = library.Import(path);
-                    profile.CustomCrosshairs.RemoveAll(kv => kv.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
-                    profile.CustomCrosshairs.Add(new(name, path));
+                    profile.CustomCrosshairs.RemoveAll(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    profile.CustomCrosshairs.Add(new(name, path, copied: true));
                     last = name;
                 }
                 catch (Exception ex) { errors.Add(Path.GetFileName(path) + ": " + ex.Message); }
             }
-            PopulateGallery();
-            SaveProfile();
             if (last != null)
             {
+                PopulateGallery();
+                SaveProfile();
+                UpdateStatusCount(); // weapons that waited for this file have their crosshair back
                 gallery.Select(last);
+                if (SelectedCrosshair() is { } added) ShowSizeFor(added, TextureSize(added));
                 UpdatePreview();
             }
             if (errors.Count > 0)
@@ -586,10 +639,11 @@ namespace TF2Crosshairs
 
         SortedDictionary<string, byte[]>? BuildFiles()
         {
-            var list = loadout.Assignments;
+            var list = loadout.Ready;
             if (list.Count == 0)
             {
-                Notify("Assign a crosshair to at least one weapon first.", MessageBoxIcon.Information);
+                Notify(loadout.Count == 0 ? "Assign a crosshair to at least one weapon first."
+                    : "The crosshair files of all your assigned weapons are missing. Add the .vtf files again or pick other crosshairs first.", MessageBoxIcon.Information);
                 return null;
             }
             try
@@ -628,7 +682,7 @@ namespace TF2Crosshairs
                     "\n\nTry running this app as administrator, or use \"Save ZIP\" and extract it into tf\\custom yourself.", MessageBoxIcon.Error);
                 return;
             }
-            SetStatus("Installed crosshairs for " + WeaponCount(loadout.Count) + " into " + target + ". Restart TF2 if it is running.");
+            SetStatus(LeftOut() + "Installed crosshairs for " + WeaponCount(loadout.Ready.Count) + " into " + target + ". Restart TF2 if it is running.");
             CheckCrosshairCvar();
         }
 
@@ -641,7 +695,7 @@ namespace TF2Crosshairs
             try
             {
                 Packager.WriteZip(files, dlg.FileName);
-                SetStatus("Saved " + dlg.FileName + ". Extract it into Team Fortress 2\\tf\\custom so you get tf\\custom\\crosshairs.");
+                SetStatus(LeftOut() + "Saved " + dlg.FileName + ". Extract it into Team Fortress 2\\tf\\custom so you get tf\\custom\\crosshairs.");
             }
             catch (Exception ex)
             {
@@ -687,11 +741,32 @@ namespace TF2Crosshairs
                     "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Team Fortress 2\\tf\\custom", MessageBoxIcon.Warning);
                 return;
             }
+            UseTfFolder(tf);
+        }
+
+        void UseTfFolder(string tf)
+        {
             tfFolder = tf;
             profile.TfFolder = tf;
             if (Tf2Fonts.Load(tf)) ApplyTheme(Theme.Current);
             UpdateTfFolderUi();
+            TakeOverInstalled();
             SaveProfile();
+        }
+
+        /// <summary>
+        /// After the user picked a TF2 folder: rescues the custom crosshairs that are only left in the package installed
+        /// there, before the next install clears it, and starts from its assignments if there are none yet.
+        /// </summary>
+        void TakeOverInstalled()
+        {
+            var installed = InstalledAssignments();
+            if (installed != null) AddInstalledCustomCrosshairs(installed);
+            library.LoadImported(profile.CustomCrosshairs.FindAll(c => !library.Contains(c.Name)), InstalledVtf);
+            PopulateGallery();
+            if (installed != null && loadout.Count == 0 && !profile.Emptied) loadout.Restore(installed);
+            OnWeaponSelectionChanged();
+            UpdateStatusCount();
         }
 
         void UpdateTfFolderUi()
@@ -715,17 +790,10 @@ namespace TF2Crosshairs
 
         // ------------------------------------------------------------------ misc
 
-        static Profile SafeLoadProfile()
-        {
-            try { return Profile.Load(Profile.DefaultPath); }
-            catch { return new Profile(); }
-        }
-
         void SaveProfile()
         {
             try
             {
-                profile.TfFolder = tfFolder;
                 profile.Assignments.Clear();
                 profile.Assignments.AddRange(loadout.Assignments);
                 profile.Save(Profile.DefaultPath);
@@ -737,7 +805,13 @@ namespace TF2Crosshairs
         }
 
         void UpdateStatusCount() =>
-            SetStatus(loadout.Count == 0 ? "No weapons assigned yet." : WeaponCount(loadout.Count) + " assigned.");
+            SetStatus(loadout.Count == 0 ? "No weapons assigned yet." : WeaponCount(loadout.Count) + " assigned." +
+                (MissingCount > 0 ? " " + MissingCount + " waiting for a missing crosshair file." : ""));
+
+        int MissingCount => loadout.Count - loadout.Ready.Count;
+
+        /// <summary>Starts the status line after packaging when assigned weapons could not be included, otherwise "". It goes first because a long path can cut the end off.</summary>
+        string LeftOut() => MissingCount == 0 ? "" : "Left out " + WeaponCount(MissingCount) + " whose crosshair file is missing. ";
 
         static string WeaponCount(int n) => n + " weapon" + (n == 1 ? "" : "s");
 
@@ -755,7 +829,7 @@ namespace TF2Crosshairs
                 "5. In TF2 set the crosshair to None (cl_crosshair_file \"\"), otherwise the game draws that one instead.\n" +
                 "   The crosshair colour still comes from TF2's crosshair colour settings (cl_crosshair_red / green / blue).\n\n" +
                 "Weapons you do not assign keep their stock crosshair. Your setup is saved automatically and restored next time.\n" +
-                "Custom .vtf crosshairs can be added with the button under the preview; they are copied into the package.\n\n" +
+                "Custom .vtf crosshairs can be added with the button under the preview. The app keeps its own copy; add the file again after changing it.\n\n" +
                 "This mirrors the cfg.tf weapon-specific crosshair tool, with the weapons it was missing added.",
                 "How it works", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

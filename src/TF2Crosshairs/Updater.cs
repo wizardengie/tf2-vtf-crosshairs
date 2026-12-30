@@ -18,8 +18,10 @@ namespace TF2Crosshairs
         public string PageUrl = "";
         public string DownloadUrl = "";
         public long Size;
-        /// <summary>Lowercase hex SHA-256 that GitHub reports for the download.</summary>
+        /// <summary>Lowercase hex SHA-256 that GitHub reports for the download, or "" when it lists none.</summary>
         public string Sha256 = "";
+        /// <summary>False when the download has no checksum: the app then only points to the release page.</summary>
+        public bool CanInstall => Sha256.Length > 0;
     }
 
     /// <summary>
@@ -46,7 +48,7 @@ namespace TF2Crosshairs
         const string AssetName = "TF2Crosshairs-slim.exe";
 #endif
 
-        /// <summary>The version from the project file, as major.minor.patch.</summary>
+        /// <summary>The version from the project file, as major.minor.patch, with a fourth part only when it has one.</summary>
         /// <remarks>Declared before <see cref="Http"/>: static fields are initialised in source order and the client reads this.</remarks>
         public static Version CurrentVersion { get; } = Normalize(Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0));
 
@@ -87,7 +89,8 @@ namespace TF2Crosshairs
 
         /// <summary>
         /// Reads a GitHub "latest release" response: the release and its <paramref name="assetName"/> download when the
-        /// tag is newer than <paramref name="current"/> and GitHub lists a SHA-256 for the download, otherwise null.
+        /// tag is newer than <paramref name="current"/>, otherwise null. Without a SHA-256 for the download the
+        /// release is still returned, but <see cref="UpdateInfo.CanInstall"/> is false.
         /// </summary>
         internal static UpdateInfo? ParseRelease(JsonElement release, Version current, string assetName)
         {
@@ -99,9 +102,9 @@ namespace TF2Crosshairs
             foreach (var asset in release.GetProperty("assets").EnumerateArray())
             {
                 if (!string.Equals(asset.GetProperty("name").GetString(), assetName, StringComparison.OrdinalIgnoreCase)) continue;
-                // Without GitHub's checksum the download cannot be checked, so it is not offered.
+                // an asset whose upload has not finished has no checksum yet: wait for it instead of announcing it
+                if (asset.TryGetProperty("state", out var state) && state.GetString() != "uploaded") return null;
                 string digest = asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
-                if (!digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) return null;
                 return new UpdateInfo
                 {
                     Version = version,
@@ -109,7 +112,7 @@ namespace TF2Crosshairs
                     PageUrl = release.TryGetProperty("html_url", out var page) ? page.GetString() ?? ReleasesPage : ReleasesPage,
                     DownloadUrl = asset.GetProperty("browser_download_url").GetString() ?? "",
                     Size = asset.GetProperty("size").GetInt64(),
-                    Sha256 = digest["sha256:".Length..].ToLowerInvariant(),
+                    Sha256 = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? digest["sha256:".Length..].ToLowerInvariant() : "",
                 };
             }
             return null;
@@ -122,6 +125,7 @@ namespace TF2Crosshairs
         /// </summary>
         public static async Task<string> DownloadAsync(UpdateInfo update, IProgress<double> progress, CancellationToken cancel)
         {
+            if (!update.CanInstall) throw new InvalidOperationException("GitHub lists no checksum for this download, so it cannot be checked.");
             string exe = ExePath ?? throw new InvalidOperationException("This build cannot update itself.");
             string target = exe + ".new";
             try
@@ -278,7 +282,12 @@ namespace TF2Crosshairs
             catch { /* no browser: nothing more to do */ }
         }
 
-        static Version Normalize(Version v) => new(v.Major, Math.Max(v.Minor, 0), Math.Max(v.Build, 0));
+        /// <summary>Makes versions comparable: 1.4 and 1.4.0.0 both become 1.4.0, while 1.4.1.1 keeps its fourth part.</summary>
+        static Version Normalize(Version v)
+        {
+            int minor = Math.Max(v.Minor, 0), patch = Math.Max(v.Build, 0);
+            return v.Revision > 0 ? new(v.Major, minor, patch, v.Revision) : new(v.Major, minor, patch);
+        }
 
         static void TryDelete(string path)
         {

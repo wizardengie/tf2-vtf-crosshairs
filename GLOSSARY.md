@@ -13,7 +13,8 @@ covers (`WeaponInfo` in code).
 can swap in a "no smoke" explosion.
 
 **Crosshair.** A `.vtf` texture the player can pick: bundled in the exe, or a **custom crosshair**
-imported from disk and remembered in the profile.
+imported from disk. The profile remembers its name, and the app keeps its own copy of the `.vtf` in
+`%APPDATA%\TF2Crosshairs\custom`.
 
 **Stock crosshair.** What a weapon draws when it has no assignment. The "stock, outlined" preset gives
 each weapon an outlined copy of its stock crosshair.
@@ -21,8 +22,12 @@ each weapon an outlined copy of its stock crosshair.
 **Assignment.** One weapon script's chosen crosshair, drawn size and explosion effect.
 
 **Loadout.** The full set of assignments the player is building, together with the rules they must
-follow: every assignment names a weapon in the catalogue and a crosshair that exists, and only
-explosive weapons carry an explosion effect. Owned by the `Loadout` module.
+follow: every assignment names a weapon in the catalogue, and only explosive weapons carry an
+explosion effect. Owned by the `Loadout` module.
+
+**Missing crosshair.** One that an assignment names but the app cannot load right now, for example because
+both the app's copy and the original `.vtf` are gone. The assignment is kept in the profile but left out
+of the package until the crosshair is back; the other assignments are **ready**.
 
 **Package.** The files written into `tf/custom/crosshairs` (or a ZIP): patched weapon scripts, the
 assigned crosshair textures and their materials, and the manifest.

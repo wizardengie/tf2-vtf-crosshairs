@@ -167,6 +167,10 @@ namespace TF2Crosshairs
         /// <summary>tf/custom/crosshairs, the folder the package is installed into.</summary>
         public static string InstallFolder(string customDir) => Path.Combine(customDir, FolderName);
 
+        /// <summary>Where an installed package keeps the texture of a crosshair.</summary>
+        public static string InstalledVtf(string customDir, string crosshair) =>
+            Path.Combine(InstallFolder(customDir), NativePath(MaterialDir), crosshair + ".vtf");
+
         public static string ManifestPath(string customDir) => Path.Combine(InstallFolder(customDir), ManifestName);
 
         /// <summary>True when tf/custom/crosshairs exists and was written by this app.</summary>

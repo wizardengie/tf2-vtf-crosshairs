@@ -31,7 +31,8 @@ newer version is out, a bar at the top offers to update: it downloads the new ex
 the SHA-256 GitHub lists for it, swaps it in and restarts; if the new version does not start, it
 switches back to the one you had. Nothing changes unless you click
 **Update**, and **Skip this version** hides the bar until the next release. If the app sits in a
-folder it cannot write to (such as Program Files), it opens the download page instead.
+folder it cannot write to (such as Program Files), it opens the download page instead. If GitHub lists
+no SHA-256 for a release, the bar only links to its page.
 
 ![screenshot](docs/screenshot.png)
 
@@ -59,7 +60,7 @@ uses TF2's own fonts, read from your install; Segoe UI stands in if it cannot fi
 **Sharing with friends:** either send them the exe, or click **Save ZIP** and have them extract
 it into `Team Fortress 2\tf\custom` so they end up with `tf\custom\crosshairs`.
 
-**Stock look, outlined:** the **Preset: stock crosshairs, outlined** button gives every weapon an outlined copy of
+**Stock look, outlined:** the **Preset: stock, outlined** button gives every weapon an outlined copy of
 the crosshair it normally draws when the game's crosshair is set to None (brackets with a dot for shotguns and
 pistols, the circle for launchers and melee, the thin cross for sniper rifles and the knife, the medic cross, the
 Minigun's big circle), at the stock size. The textures live in the **TF2 default weapon crosshairs (outlined)**
@@ -69,8 +70,11 @@ group if you want to mix them by hand. PDAs, the sapper and lunchbox items draw 
 game's own `crosshair1` to `crosshair7` (the ones the Multiplayer options tab offers) with a one-pixel black
 outline added. The game draws its own at 32 px by default, so set **Size** to 32 to keep them the same size.
 
-**Your own crosshairs:** click **Add custom crosshair (.vtf)...**. 64x64 textures work best. The
-matching `.vmt` material is generated for you and the file is copied into the package.
+**Your own crosshairs:** click **Add custom .vtf**. 64x64 textures work best. The
+matching `.vmt` material is generated for you. The app keeps its own copy of the file in
+`%APPDATA%\TF2Crosshairs\custom`, so you can move or delete the original. If you change the original,
+add it again under the same file name to update it. Should a file ever be missing, the weapons that use it
+stay assigned but are left out of the package until you add it again.
 
 ## How it works
 
@@ -127,8 +131,8 @@ never reaches people who already have it. Keep the two download names (`TF2Cross
 
 | Path | What it is |
 | --- | --- |
-| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Loadout.cs` holds the weapon catalogue and the rules for assignments, `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `CrosshairLibrary.cs` the bundled and imported crosshairs, `Updater.cs` the update check and self-replace, `UpdateBar.cs` the bar that offers an update. |
-| `tests/TF2Crosshairs.Tests/` | xUnit tests for the loadout rules; run them with `dotnet test tests/TF2Crosshairs.Tests`. |
+| `src/TF2Crosshairs/` | C# WinForms app on .NET 10. `Loadout.cs` holds the weapon catalogue and the rules for assignments, `Vtf.cs` decodes textures for the preview, `Packager.cs` writes the package, `Tf2Locator.cs` finds the game, `MainForm.cs` is the UI, `Gallery.cs` the hand-painted crosshair grid, `WeaponCards.cs` the weapon cards, `TfControls.cs` the painted buttons and inputs, `Tf2Fonts.cs` loads the game's fonts, `Theme.cs` the RED and BLU palettes, `Presets.cs` the stock-look preset, `CrosshairLibrary.cs` the bundled and imported crosshairs and the app's copies of the imported ones, `Updater.cs` the update check and self-replace, `UpdateBar.cs` the bar that offers an update. |
+| `tests/TF2Crosshairs.Tests/` | xUnit tests for the loadout rules, the profile file, custom crosshairs, the gallery, the updater and its bar, and finding the TF2 folder; run them with `dotnet test tests/TF2Crosshairs.Tests`. |
 | `GLOSSARY.md` | The names the code uses for weapons, assignments, the loadout, packages and the profile. |
 | `assets/crosshairs/*.vtf` | The 110 crosshair textures: outlined copies of the game's default per-weapon crosshairs and of `crosshair1` to `crosshair7`, plus Leth's pack, Tob's black brackets, xhairshadow, CPMA and Quake Live from the cfg.tf repository. |
 | `assets/crosshairs.tsv` | Which pack each texture belongs to (anything unlisted shows up under "Other"). |

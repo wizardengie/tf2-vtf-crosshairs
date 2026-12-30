@@ -9,15 +9,15 @@ public class UpdaterTests
     const string Slim = "TF2Crosshairs-slim.exe";
     static readonly Version Current = new(1, 4, 0);
 
-    static JsonElement Release(string tag, string? slimDigest = "sha256:ABCDEF") =>
+    static JsonElement Release(string tag, string? slimDigest = "sha256:ABCDEF", string slimState = "uploaded") =>
         JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             tag_name = tag,
             html_url = "https://example.invalid/release",
             assets = new object[]
             {
-                new { name = "TF2Crosshairs.exe", size = 10, digest = "sha256:111111", browser_download_url = "https://example.invalid/full" },
-                new { name = Slim, size = 2, digest = slimDigest, browser_download_url = "https://example.invalid/slim" },
+                new { name = "TF2Crosshairs.exe", state = "uploaded", size = 10, digest = "sha256:111111", browser_download_url = "https://example.invalid/full" },
+                new { name = Slim, state = slimState, size = 2, digest = slimDigest, browser_download_url = "https://example.invalid/slim" },
             },
         })).RootElement;
 
@@ -32,19 +32,48 @@ public class UpdaterTests
         Assert.Equal("https://example.invalid/slim", update.DownloadUrl);
         Assert.Equal(2, update.Size);
         Assert.Equal("abcdef", update.Sha256);
+        Assert.True(update.CanInstall);
         Assert.Equal("https://example.invalid/release", update.PageUrl);
     }
 
     [Theory]
     [InlineData("v1.4.0")]   // the same version
+    [InlineData("v1.4.0.0")] // the same version, written out
+    [InlineData("1.4")]      // the same version, shortened
     [InlineData("1.3.9")]    // older, without the v
     [InlineData("nightly")]  // not a version
     public void Same_older_or_unreadable_tags_offer_nothing(string tag) =>
         Assert.Null(Updater.ParseRelease(Release(tag), Current, Slim));
 
+    [Theory]
+    [InlineData("v1.4.0.1", "1.4.0", "1.4.0.1")]
+    [InlineData("v1.4.0.2", "1.4.0.1", "1.4.0.2")]
+    [InlineData("v1.4.1", "1.4.0.9", "1.4.1")]
+    [InlineData("v1.4.0.1", "1.4.0.1", null)]
+    [InlineData("v1.4.0", "1.4.0.1", null)]
+    public void The_fourth_part_of_a_version_counts(string tag, string current, string? offered) =>
+        Assert.Equal(offered, Updater.ParseRelease(Release(tag), Version.Parse(current), Slim)?.Version.ToString());
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("md5:abcdef")]
+    [InlineData("sha256:")]
+    public async Task A_release_without_a_checksum_is_announced_but_cannot_be_installed(string? digest)
+    {
+        var update = Updater.ParseRelease(Release("v2.0.0", digest), Current, Slim);
+
+        Assert.NotNull(update);
+        Assert.False(update.CanInstall);
+        Assert.Equal("v2.0.0", update.Tag);
+        Assert.Equal("https://example.invalid/release", update.PageUrl);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Updater.DownloadAsync(update, new Progress<double>(), CancellationToken.None));
+        Assert.Contains("checksum", refused.Message); // a test run cannot update itself either, which throws the same type
+    }
+
     [Fact]
-    public void A_release_without_a_checksum_for_this_build_is_not_offered() =>
-        Assert.Null(Updater.ParseRelease(Release("v2.0.0", slimDigest: null), Current, Slim));
+    public void A_release_whose_download_is_still_uploading_is_not_announced_yet() =>
+        Assert.Null(Updater.ParseRelease(Release("v2.0.0", slimDigest: null, slimState: "starter"), Current, Slim));
 
     [Fact]
     public void A_release_without_this_builds_download_is_not_offered() =>

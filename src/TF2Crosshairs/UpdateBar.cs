@@ -9,7 +9,8 @@ namespace TF2Crosshairs
 {
     /// <summary>
     /// The bar under the title that offers a newer release. It owns the whole update flow, from the check at
-    /// startup to handing over to the new copy: hidden, offering a release, or downloading it.
+    /// startup to handing over to the new copy: hidden, offering a release, or downloading it. A release whose
+    /// download has no checksum is only announced, with a button to its page.
     /// </summary>
     sealed class UpdateBar : RaisedPanel
     {
@@ -21,7 +22,7 @@ namespace TF2Crosshairs
         CancellationTokenSource? download;
 
         /// <param name="profile">Remembers a skipped release.</param>
-        /// <param name="saveProfile">Saves everything the window holds, before a skip is remembered or the new copy starts.</param>
+        /// <param name="saveProfile">Saves everything the window holds, to remember a skip or to retry a failed save before the new copy starts.</param>
         public UpdateBar(Profile profile, Action saveProfile)
         {
             this.profile = profile;
@@ -44,9 +45,11 @@ namespace TF2Crosshairs
         }
 
         /// <summary>Asks GitHub for a newer release and shows the bar if there is one the user has not skipped.</summary>
-        public async Task CheckAsync()
+        public async Task CheckAsync() => Offer(await Updater.CheckAsync());
+
+        /// <summary>Shows the bar for this release, unless there is none or the user skipped it.</summary>
+        internal void Offer(UpdateInfo? found)
         {
-            var found = await Updater.CheckAsync();
             if (found == null || IsDisposed || string.Equals(found.Tag, profile.SkippedUpdate, StringComparison.OrdinalIgnoreCase)) return;
             offer = found;
             ShowOffer();
@@ -54,7 +57,11 @@ namespace TF2Crosshairs
 
         void ShowOffer()
         {
-            label.Text = "Version " + offer?.Version + " is available. You have " + Updater.CurrentVersion + ".";
+            bool canInstall = offer is { CanInstall: true };
+            label.Text = "Version " + offer?.Version + " is available. You have " + Updater.CurrentVersion + "." +
+                (canInstall ? "" : " Download it by hand: GitHub lists no checksum for it.");
+            update.Visible = canInstall;
+            whatsNew.Text = canInstall ? "What's new" : "Open release page";
             update.Enabled = whatsNew.Enabled = skip.Enabled = later.Enabled = true;
             later.Text = "Later";
             Visible = true;
@@ -76,7 +83,7 @@ namespace TF2Crosshairs
         /// <summary>A button handler, so async void; every failure ends in the catch blocks.</summary>
         async void Download()
         {
-            if (offer is not { } release || download != null) return;
+            if (offer is not { CanInstall: true } release || download != null) return;
             var form = FindForm();
             download = new CancellationTokenSource();
             update.Enabled = whatsNew.Enabled = skip.Enabled = false;
@@ -94,7 +101,7 @@ namespace TF2Crosshairs
                 string file = await Updater.DownloadAsync(release, progress, download.Token);
                 label.Text = "Starting version " + release.Version + "...";
                 later.Enabled = false;
-                saveProfile();
+                if (profile.SaveFailed) saveProfile(); // every change saved itself; only a failed save is left to do
                 form?.Hide(); // the new copy's window takes over; this one comes back if it does not start
                 await Updater.SwapAndStartAsync(file);
                 form?.Close();
